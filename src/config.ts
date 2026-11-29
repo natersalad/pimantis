@@ -1,0 +1,158 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { PRESET_NAMES } from './core/presets'
+import { resolveStyle, type Style } from './core/theme'
+import { ANSI_FALLBACK_THEME, resolveNoctaliaColors, type NoctaliaResolution } from './noctalia'
+
+export interface PrismantisConfig {
+  enabled: boolean
+  theme: string // 'terminal' | any PresetName | 'random'
+  headingStyle: 'bold' | 'underline' | 'uppercase' | 'banner'
+  tableStyle: 'box' | 'rules' | 'grid' | 'minimal'
+  tableLayout: 'classic' | 'auto' | 'compact' | 'stacked'
+  statusMatrix: 'off' | 'color' | 'summary' | 'group'
+  testMatrix: 'off' | 'report'
+  benchTable: 'trend' | 'color' | 'off'
+  schemaTable: 'full' | 'types' | 'keys' | 'off'
+  compareTable: 'full' | 'rank' | 'pick' | 'off'
+  apiTable: 'full' | 'verbs' | 'auth' | 'off'
+  kvTable: 'full' | 'sources' | 'overrides' | 'off'
+  groupTable: 'full' | 'count' | 'merge' | 'off'
+  taskStyle: 'checks' | 'ticks' | 'box' | 'progress'
+  listMarker: 'dots' | 'dash'
+  promptStyle: 'bubble' | 'framed' | 'wide' | 'bar' | 'chevron' | 'off'
+  replyStyle: 'auto' | 'bubble' | 'solid' | 'framed' | 'off'
+  bubbleLabels: 'large' | 'small' | 'off'
+  clock: 'off' | '24h' | '12h'
+  toolStyle: 'chat' | 'tree-dim' | 'tree-bold' | 'classic'
+  toolOutput: 'full' | 'quiet' | 'rows'
+  diffStyle: 'card' | 'full' | 'marks' | 'bar'
+  codeStyle: 'plain' | 'framed' | 'filled' | 'card'
+  pieStyle: 'round' | 'bars'
+  highlightNumbers: boolean
+  highlightPaths: boolean
+  fullPaths: boolean
+  mermaid: boolean
+  mermaidAscii: boolean
+  copyButtons: boolean
+  folds: 'closed' | 'open'
+  latex: boolean
+  [key: string]: unknown
+}
+
+export const DEFAULT_CONFIG: PrismantisConfig = {
+  enabled: true,
+  theme: 'terminal',
+  headingStyle: 'underline',
+  tableStyle: 'box',
+  tableLayout: 'classic',
+  statusMatrix: 'color',
+  testMatrix: 'report',
+  benchTable: 'trend',
+  schemaTable: 'full',
+  compareTable: 'full',
+  apiTable: 'full',
+  kvTable: 'full',
+  groupTable: 'full',
+  taskStyle: 'checks',
+  listMarker: 'dots',
+  promptStyle: 'framed',
+  replyStyle: 'off',
+  bubbleLabels: 'off',
+  clock: 'off',
+  toolStyle: 'chat',
+  toolOutput: 'quiet',
+  diffStyle: 'card',
+  codeStyle: 'plain',
+  pieStyle: 'round',
+  highlightNumbers: true,
+  highlightPaths: true,
+  fullPaths: false,
+  mermaid: true,
+  mermaidAscii: false,
+  copyButtons: false,
+  folds: 'closed',
+  latex: false,
+}
+
+export const ALL_THEMES: readonly string[] = ['terminal', ...PRESET_NAMES]
+
+export function getAgentDir(env = process.env, home = homedir()): string {
+  const configured = env.PI_CODING_AGENT_DIR
+  if (!configured) return join(home, '.pi', 'agent')
+  if (configured === '~') return home
+  if (configured.startsWith('~/')) return join(home, configured.slice(2))
+  return configured
+}
+
+export function getConfigPath(env = process.env, home = homedir()): string {
+  return join(getAgentDir(env, home), 'prismantis.json')
+}
+
+export function loadConfig(env = process.env, home = homedir()): PrismantisConfig {
+  const path = getConfigPath(env, home)
+  if (!existsSync(path)) return { ...DEFAULT_CONFIG }
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<PrismantisConfig>
+    return { ...DEFAULT_CONFIG, ...parsed }
+  } catch {
+    return { ...DEFAULT_CONFIG }
+  }
+}
+
+export function saveConfig(config: PrismantisConfig, env = process.env, home = homedir()): void {
+  const path = getConfigPath(env, home)
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, JSON.stringify(config, null, 2) + '\n', 'utf8')
+}
+
+export interface BuiltStyle {
+  style: Style
+  noctalia: NoctaliaResolution | null
+}
+
+export function buildStyle(config: PrismantisConfig, cwd = process.cwd(), env = process.env, home = homedir()): BuiltStyle {
+  if (config.theme === 'terminal') {
+    const noctalia = resolveNoctaliaColors(env, home)
+    if (noctalia.source === 'ansi-fallback') {
+      const base = resolveStyle({ ...config, theme: 'catppuccin-mocha' })
+      return {
+        style: {
+          ...base,
+          theme: { ...ANSI_FALLBACK_THEME },
+          background: undefined,
+          cwd,
+          home,
+        },
+        noctalia,
+      }
+    }
+    const basePreset = noctalia.mode === 'light' ? 'solarized-light' : 'catppuccin-mocha'
+    const mergedOptions: Record<string, unknown> = {
+      ...config,
+      ...noctalia.options,
+      theme: basePreset,
+    }
+    const style = resolveStyle(mergedOptions)
+    return {
+      style: {
+        ...style,
+        background: noctalia.background ?? style.background,
+        cwd,
+        home,
+      },
+      noctalia,
+    }
+  }
+
+  const style = resolveStyle(config)
+  return {
+    style: {
+      ...style,
+      cwd,
+      home,
+    },
+    noctalia: null,
+  }
+}

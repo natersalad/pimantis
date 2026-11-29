@@ -1,0 +1,14 @@
+{
+  "name": "pi-prismantis",
+  "version": "0.1.0",
+  "description": "Prismantis UI renderer and Noctalia dynamic theme port for Pi",
+  "type": "module",
+  "license": "MIT",
+  "pi": {
+    "extensions": ["./extensions"],
+    "themes": ["./themes"]
+  },
+  "devDependencies": {
+    "@xterm/xterm": "^5.5.0"
+  }
+}
