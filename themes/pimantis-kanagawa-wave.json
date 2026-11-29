@@ -1,6 +1,6 @@
 {
   "$schema": "https://pi.dev/schemas/theme.schema.json",
-  "name": "prismantis-kanagawa-wave",
+  "name": "pimantis-kanagawa-wave",
   "appearance": "dark",
   "colors": {
     "accent": "#957fb8",

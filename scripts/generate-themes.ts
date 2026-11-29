@@ -105,7 +105,7 @@ export function prismantisToPiTheme(name: string, t: Theme, bg?: string, appeara
 
 let count = 0
 for (const preset of PRESET_NAMES) {
-  const themeName = `prismantis-${preset}`
+  const themeName = `pimantis-${preset}`
   const json = prismantisToPiTheme(themeName, PRESETS[preset], PRESET_BACKGROUNDS[preset])
   writeFileSync(join(themesDir, `${themeName}.json`), JSON.stringify(json, null, 2) + '\n', 'utf8')
   count++

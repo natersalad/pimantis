@@ -1263,14 +1263,16 @@ function getAgentDir(env = process.env, home = homedir2()) {
   return configured;
 }
 function getConfigPath(env = process.env, home = homedir2()) {
-  return join2(getAgentDir(env, home), "prismantis.json");
+  return join2(getAgentDir(env, home), "pimantis.json");
 }
 function loadConfig(env = process.env, home = homedir2()) {
   const path = getConfigPath(env, home);
-  if (!existsSync2(path))
+  const legacyPath = join2(getAgentDir(env, home), "prismantis.json");
+  const sourcePath = existsSync2(path) ? path : existsSync2(legacyPath) ? legacyPath : null;
+  if (!sourcePath)
     return { ...DEFAULT_CONFIG };
   try {
-    const parsed = JSON.parse(readFileSync2(path, "utf8"));
+    const parsed = JSON.parse(readFileSync2(sourcePath, "utf8"));
     return { ...DEFAULT_CONFIG, ...parsed };
   } catch {
     return { ...DEFAULT_CONFIG };
@@ -12820,12 +12822,12 @@ var SETTING_CHOICES = {
   groupTable: ["full", "count", "merge", "off"],
   latex: [false, true]
 };
-var DEMO_MARKDOWN = `# Prismantis for Pi
+var DEMO_MARKDOWN = `# Pimantis
 
-**Status:** Rendered 3 views in 14 ms, latency down 18% to 45 ms. Config at ~/.pi/agent/prismantis.json.
+**Status:** Rendered 3 views in 14 ms, latency down 18% to 45 ms. Config at ~/.pi/agent/pimantis.json.
 
 > [!TIP]
-> Switch themes live with \`/prismantis theme tokyo-night\` or \`/prismantis theme terminal\` to follow Noctalia's dynamic light and dark palette.
+> Switch themes live with \`/pimantis theme tokyo-night\` or \`/pimantis theme terminal\` to follow Noctalia's dynamic light and dark palette.
 
 ## Latency & throughput
 
@@ -12840,7 +12842,6 @@ var DEMO_MARKDOWN = `# Prismantis for Pi
 xychart-beta
     title "p95 latency (ms) by hour"
     x-axis ["11:00", "12:00", "13:00", "14:00"]
-    y-axis 0 --> 2200
     bar [45, 47, 46, 2029]
 \`\`\`
 
@@ -12855,7 +12856,7 @@ graph LR
 
 - [x] Tables, charts, and diagrams drawn in the terminal
 - [x] Noctalia dynamic light and dark theming with terminal fallback
-- [ ] Run \`/prismantis setup\` to customize every style option
+- [ ] Run \`/pimantis setup\` to customize every style option
 
 \`\`\`typescript
 export async function connectWithRetry(maxAttempts = 5) {
@@ -12869,10 +12870,10 @@ export async function connectWithRetry(maxAttempts = 5) {
 function piThemeNameFor(prismantisTheme, noctaliaMode) {
   if (prismantisTheme === "terminal") {
     if (noctaliaMode)
-      return "prismantis-terminal";
+      return "pimantis-terminal";
     return "system";
   }
-  return `prismantis-${prismantisTheme}`;
+  return `pimantis-${prismantisTheme}`;
 }
 function prismantisExtension(pi) {
   installMarkdownPatch();
@@ -12954,8 +12955,8 @@ function prismantisExtension(pi) {
       invalidate() {}
     };
   });
-  pi.registerCommand("prismantis", {
-    description: "Configure Prismantis UI look, themes, Noctalia sync, and demo",
+  const commandSpec = {
+    description: "Configure Pimantis UI look, themes, Noctalia sync, and demo",
     getArgumentCompletions(prefix) {
       const parts = prefix.trimStart().split(/\s+/);
       const subs = ["setup", "demo", "theme", "set", "status", "on", "off", "reset"];
@@ -13064,13 +13065,18 @@ function prismantisExtension(pi) {
         return;
       }
       const noc = built.noctalia ? `${built.noctalia.source} (${built.noctalia.mode})` : "preset";
-      ctx.ui.notify(`Prismantis ${config.enabled ? "ON" : "OFF"} | theme: ${config.theme} [${noc}] | prompt: ${config.promptStyle} | heading: ${config.headingStyle} | table: ${config.tableStyle} | code: ${config.codeStyle}`, "info");
+      ctx.ui.notify(`Pimantis ${config.enabled ? "ON" : "OFF"} | theme: ${config.theme} [${noc}] | prompt: ${config.promptStyle} | heading: ${config.headingStyle} | table: ${config.tableStyle} | code: ${config.codeStyle}`, "info");
     }
+  };
+  pi.registerCommand("pimantis", commandSpec);
+  pi.registerCommand("prismantis", {
+    ...commandSpec,
+    description: "Alias for /pimantis"
   });
 }
 export {
   prismantisExtension as default
 };
 
-//# debugId=213576BD3847821B64756E2164756E21
-//# sourceMappingURL=prismantis.js.map
+//# debugId=2E14AFB2C423061064756E2164756E21
+//# sourceMappingURL=pimantis.js.map

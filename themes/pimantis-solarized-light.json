@@ -1,6 +1,6 @@
 {
   "$schema": "https://pi.dev/schemas/theme.schema.json",
-  "name": "prismantis-solarized-light",
+  "name": "pimantis-solarized-light",
   "appearance": "light",
   "colors": {
     "accent": "#6c71c4",

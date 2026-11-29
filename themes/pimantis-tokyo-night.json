@@ -1,6 +1,6 @@
 {
   "$schema": "https://pi.dev/schemas/theme.schema.json",
-  "name": "prismantis-tokyo-night",
+  "name": "pimantis-tokyo-night",
   "appearance": "dark",
   "colors": {
     "accent": "#bb9af7",

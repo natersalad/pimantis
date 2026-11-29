@@ -1,6 +1,6 @@
 {
   "$schema": "https://pi.dev/schemas/theme.schema.json",
-  "name": "prismantis-gruvbox-dark",
+  "name": "pimantis-gruvbox-dark",
   "appearance": "dark",
   "colors": {
     "accent": "#d3869b",

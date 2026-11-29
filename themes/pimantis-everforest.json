@@ -1,6 +1,6 @@
 {
   "$schema": "https://pi.dev/schemas/theme.schema.json",
-  "name": "prismantis-everforest",
+  "name": "pimantis-everforest",
   "appearance": "dark",
   "colors": {
     "accent": "#a7c080",

@@ -1,6 +1,6 @@
 {
   "$schema": "https://pi.dev/schemas/theme.schema.json",
-  "name": "prismantis-neon",
+  "name": "pimantis-neon",
   "appearance": "dark",
   "colors": {
     "accent": "#00e5ff",

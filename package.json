@@ -1,7 +1,7 @@
 {
-  "name": "pi-prismantis",
+  "name": "pimantis",
   "version": "0.1.0",
-  "description": "Prismantis UI renderer and Noctalia dynamic theme port for Pi",
+  "description": "Pimantis: Prismantis UI renderer and Noctalia dynamic theme port for Pi",
   "type": "module",
   "license": "MIT",
   "pi": {

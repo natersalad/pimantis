@@ -1,6 +1,6 @@
 {
   "$schema": "https://pi.dev/schemas/theme.schema.json",
-  "name": "prismantis-morning-haze",
+  "name": "pimantis-morning-haze",
   "appearance": "light",
   "colors": {
     "accent": "#c4b7dc",

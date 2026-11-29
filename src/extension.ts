@@ -124,12 +124,12 @@ const SETTING_CHOICES: Record<string, readonly (string | boolean)[]> = {
   latex: [false, true],
 }
 
-const DEMO_MARKDOWN = `# Prismantis for Pi
+const DEMO_MARKDOWN = `# Pimantis
 
-**Status:** Rendered 3 views in 14 ms, latency down 18% to 45 ms. Config at ~/.pi/agent/prismantis.json.
+**Status:** Rendered 3 views in 14 ms, latency down 18% to 45 ms. Config at ~/.pi/agent/pimantis.json.
 
 > [!TIP]
-> Switch themes live with \`/prismantis theme tokyo-night\` or \`/prismantis theme terminal\` to follow Noctalia's dynamic light and dark palette.
+> Switch themes live with \`/pimantis theme tokyo-night\` or \`/pimantis theme terminal\` to follow Noctalia's dynamic light and dark palette.
 
 ## Latency & throughput
 
@@ -144,7 +144,6 @@ const DEMO_MARKDOWN = `# Prismantis for Pi
 xychart-beta
     title "p95 latency (ms) by hour"
     x-axis ["11:00", "12:00", "13:00", "14:00"]
-    y-axis 0 --> 2200
     bar [45, 47, 46, 2029]
 \`\`\`
 
@@ -159,7 +158,7 @@ graph LR
 
 - [x] Tables, charts, and diagrams drawn in the terminal
 - [x] Noctalia dynamic light and dark theming with terminal fallback
-- [ ] Run \`/prismantis setup\` to customize every style option
+- [ ] Run \`/pimantis setup\` to customize every style option
 
 \`\`\`typescript
 export async function connectWithRetry(maxAttempts = 5) {
@@ -173,10 +172,10 @@ export async function connectWithRetry(maxAttempts = 5) {
 
 function piThemeNameFor(prismantisTheme: string, noctaliaMode?: 'light' | 'dark'): string {
   if (prismantisTheme === 'terminal') {
-    if (noctaliaMode) return 'prismantis-terminal'
+    if (noctaliaMode) return 'pimantis-terminal'
     return 'system'
   }
-  return `prismantis-${prismantisTheme}`
+  return `pimantis-${prismantisTheme}`
 }
 
 export default function prismantisExtension(pi: ExtensionAPI) {
@@ -271,9 +270,9 @@ export default function prismantisExtension(pi: ExtensionAPI) {
     }
   })
 
-  // /prismantis command with subcommands: status, theme, set, setup, demo, on, off, reset
-  pi.registerCommand('prismantis', {
-    description: 'Configure Prismantis UI look, themes, Noctalia sync, and demo',
+  // /pimantis command (primary) with /prismantis alias
+  const commandSpec = {
+    description: 'Configure Pimantis UI look, themes, Noctalia sync, and demo',
     getArgumentCompletions(prefix: string) {
       const parts = prefix.trimStart().split(/\s+/)
       const subs = ['setup', 'demo', 'theme', 'set', 'status', 'on', 'off', 'reset']
@@ -400,9 +399,15 @@ export default function prismantisExtension(pi: ExtensionAPI) {
         ? `${built.noctalia.source} (${built.noctalia.mode})`
         : 'preset'
       ctx.ui.notify(
-        `Prismantis ${config.enabled ? 'ON' : 'OFF'} | theme: ${config.theme} [${noc}] | prompt: ${config.promptStyle} | heading: ${config.headingStyle} | table: ${config.tableStyle} | code: ${config.codeStyle}`,
+        `Pimantis ${config.enabled ? 'ON' : 'OFF'} | theme: ${config.theme} [${noc}] | prompt: ${config.promptStyle} | heading: ${config.headingStyle} | table: ${config.tableStyle} | code: ${config.codeStyle}`,
         'info',
       )
     },
+  }
+
+  pi.registerCommand('pimantis', commandSpec)
+  pi.registerCommand('prismantis', {
+    ...commandSpec,
+    description: 'Alias for /pimantis',
   })
 }

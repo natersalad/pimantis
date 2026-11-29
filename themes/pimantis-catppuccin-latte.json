@@ -1,6 +1,6 @@
 {
   "$schema": "https://pi.dev/schemas/theme.schema.json",
-  "name": "prismantis-catppuccin-latte",
+  "name": "pimantis-catppuccin-latte",
   "appearance": "light",
   "colors": {
     "accent": "#8839ef",

@@ -87,14 +87,16 @@ export function getAgentDir(env = process.env, home = homedir()): string {
 }
 
 export function getConfigPath(env = process.env, home = homedir()): string {
-  return join(getAgentDir(env, home), 'prismantis.json')
+  return join(getAgentDir(env, home), 'pimantis.json')
 }
 
 export function loadConfig(env = process.env, home = homedir()): PrismantisConfig {
   const path = getConfigPath(env, home)
-  if (!existsSync(path)) return { ...DEFAULT_CONFIG }
+  const legacyPath = join(getAgentDir(env, home), 'prismantis.json')
+  const sourcePath = existsSync(path) ? path : existsSync(legacyPath) ? legacyPath : null
+  if (!sourcePath) return { ...DEFAULT_CONFIG }
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<PrismantisConfig>
+    const parsed = JSON.parse(readFileSync(sourcePath, 'utf8')) as Partial<PrismantisConfig>
     return { ...DEFAULT_CONFIG, ...parsed }
   } catch {
     return { ...DEFAULT_CONFIG }

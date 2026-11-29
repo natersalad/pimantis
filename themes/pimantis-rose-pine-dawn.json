@@ -1,6 +1,6 @@
 {
   "$schema": "https://pi.dev/schemas/theme.schema.json",
-  "name": "prismantis-rose-pine-dawn",
+  "name": "pimantis-rose-pine-dawn",
   "appearance": "light",
   "colors": {
     "accent": "#907aa9",

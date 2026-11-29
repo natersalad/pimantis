@@ -7,7 +7,7 @@ mkdirSync(join(root, 'extensions'), { recursive: true })
 const result = await Bun.build({
   entrypoints: [join(root, 'src', 'extension.ts')],
   outdir: join(root, 'extensions'),
-  naming: 'prismantis.js',
+  naming: 'pimantis.js',
   target: 'node',
   format: 'esm',
   external: ['@earendil-works/pi-coding-agent', '@earendil-works/pi-tui'],
@@ -19,4 +19,4 @@ if (!result.success) {
   for (const log of result.logs) console.error(log)
   process.exit(1)
 }
-console.log('Built extensions/prismantis.js')
+console.log('Built extensions/pimantis.js')

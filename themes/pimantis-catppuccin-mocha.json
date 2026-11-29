@@ -1,6 +1,6 @@
 {
   "$schema": "https://pi.dev/schemas/theme.schema.json",
-  "name": "prismantis-catppuccin-mocha",
+  "name": "pimantis-catppuccin-mocha",
   "appearance": "dark",
   "colors": {
     "accent": "#cba6f7",

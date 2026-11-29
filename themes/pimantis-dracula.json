@@ -1,6 +1,6 @@
 {
   "$schema": "https://pi.dev/schemas/theme.schema.json",
-  "name": "prismantis-dracula",
+  "name": "pimantis-dracula",
   "appearance": "dark",
   "colors": {
     "accent": "#bd93f9",
