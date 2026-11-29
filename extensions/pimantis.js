@@ -13069,14 +13069,10 @@ function prismantisExtension(pi) {
     }
   };
   pi.registerCommand("pimantis", commandSpec);
-  pi.registerCommand("prismantis", {
-    ...commandSpec,
-    description: "Alias for /pimantis"
-  });
 }
 export {
   prismantisExtension as default
 };
 
-//# debugId=2E14AFB2C423061064756E2164756E21
+//# debugId=00865BC2FEF8F1C764756E2164756E21
 //# sourceMappingURL=pimantis.js.map

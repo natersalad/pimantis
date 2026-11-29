@@ -406,8 +406,4 @@ export default function prismantisExtension(pi: ExtensionAPI) {
   }
 
   pi.registerCommand('pimantis', commandSpec)
-  pi.registerCommand('prismantis', {
-    ...commandSpec,
-    description: 'Alias for /pimantis',
-  })
 }
