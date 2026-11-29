@@ -1,6 +1,3 @@
 node_modules/
-cook/stills/
-cook/compare/
-cook/gif-frames/
 *.log
 .DS_Store

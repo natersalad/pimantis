@@ -1,12 +1,38 @@
 {
   "name": "pimantis",
   "version": "0.1.0",
-  "description": "Pimantis: Prismantis UI renderer and Noctalia dynamic theme port for Pi",
+  "description": "Prismantis UI renderer and dynamic themes for Pi",
   "type": "module",
   "license": "MIT",
+  "repository": "https://github.com/natersalad/pimantis",
+  "keywords": [
+    "pi-package",
+    "pi",
+    "prismantis",
+    "tui",
+    "markdown",
+    "mermaid",
+    "themes"
+  ],
+  "files": [
+    "extensions/pimantis.js",
+    "themes",
+    "README.md",
+    "LICENSE",
+    "LICENSE-PRISMANTIS",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "scripts": {
+    "build": "bun run scripts/build.ts",
+    "themes": "bun run scripts/generate-themes.ts"
+  },
   "pi": {
-    "extensions": ["./extensions"],
-    "themes": ["./themes"]
+    "extensions": [
+      "./extensions/pimantis.js"
+    ],
+    "themes": [
+      "./themes"
+    ]
   },
   "devDependencies": {
     "@xterm/xterm": "^5.5.0"

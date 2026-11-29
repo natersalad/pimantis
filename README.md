@@ -1,22 +1,38 @@
 # pimantis
 
-Prismantis UI renderer and Noctalia dynamic theming for Pi (`@earendil-works/pi-coding-agent` 1.5+).
+A port of [prismantis](https://github.com/NahumLitvin/prismantis) to [Pi](https://pi.dev). It draws tables, bar and line charts, Kitty graphics pie charts, Mermaid diagrams, syntax-highlighted code blocks, callouts, and framed prompts directly in Pi's terminal chat.
 
-Ported from [NahumLitvin/prismantis](https://github.com/NahumLitvin/prismantis) (MIT) with full attribution in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [LICENSE-PRISMANTIS](LICENSE-PRISMANTIS).
+![Pimantis dark theme demo](docs/demo-dark.png)
 
-## What it does
+![Pimantis light theme demo](docs/demo-light.png)
 
-- Renders assistant replies and user prompts in Pi's interactive TUI using Prismantis's layout engine: rounded prompt boxes, underlined/banner headings, colored alert callouts, formatted tables (box, rules, grid, minimal, plus status/test/bench/schema/compare/api/kv/group table skins), smooth Kitty graphics pie charts, bar/line charts, Mermaid diagrams (flowcharts, sequence, gitGraph, kanban, mindmap, quadrant, journey), custom `figure` blocks, and Prism syntax-highlighted code blocks.
-- Ships all 19 Prismantis color presets as Pi themes (`themes/pimantis-*.json`), plus the `terminal` theme.
-- The `terminal` theme reads Noctalia's live palette (`~/.cache/noctalia/prismantis-colors.json` or `~/.config/noctalia/colors.json`) in both light and dark modes, watches for live wallpaper and mode changes, and falls back to terminal ANSI colors when Noctalia is not installed.
+![Pimantis interactive setup](docs/setup.png)
 
-## Commands
+## Install
 
-- `/pimantis` or `/pimantis status`: show active theme, Noctalia sync status, and style settings.
-- `/pimantis setup [step]`: side-by-side interactive wizard with live previews for every setting.
-- `/pimantis theme <name>`: switch between `terminal`, `tokyo-night`, `catppuccin-mocha`, `catppuccin-latte`, `dracula`, `nord`, `gruvbox-dark`, `gruvbox-light`, `rose-pine`, `rose-pine-dawn`, `solarized-dark`, `solarized-light`, `everforest`, `github-dark`, `github-light`, `kanagawa-wave`, `morning-haze`, `neon`, `one-dark`, `mono`.
-- `/pimantis set <key> <value>`: change any style option (`promptStyle`, `headingStyle`, `tableStyle`, `tableLayout`, `codeStyle`, `diffStyle`, `listMarker`, `taskStyle`, `clock`, `toolStyle`, `toolOutput`, `pieStyle`, `mermaid`, `highlightNumbers`, `highlightPaths`, etc.).
-- `/pimantis demo`: render a showcase message in chat.
-- `/pimantis on` / `/pimantis off` / `/pimantis reset`.
+```bash
+pi install git:github.com/natersalad/pimantis
+```
 
-(`/prismantis` also works as an alias.) Settings are saved to `~/.pi/agent/pimantis.json`.
+Or try it for one session without installing:
+
+```bash
+pi -e git:github.com/natersalad/pimantis
+```
+
+## Usage
+
+Run `/pimantis demo` to preview everything in chat, or `/pimantis setup` to open the side-by-side settings wizard.
+
+- `/pimantis setup [step]` opens the live-preview setup overlay (`theme`, `prompts`, `replies`, `tables`, `code`, `diffs`, `headings`, `pies`, etc.).
+- `/pimantis theme <name>` switches between `terminal` and 19 built-in themes (`tokyo-night`, `catppuccin-mocha`, `catppuccin-latte`, `dracula`, `nord`, `gruvbox-dark`, `gruvbox-light`, `rose-pine`, `solarized-dark`, `solarized-light`, and more).
+- `/pimantis set <key> <value>` changes any option directly.
+- `/pimantis on`, `/pimantis off`, `/pimantis reset`, `/pimantis status`.
+
+Settings save to `~/.pi/agent/pimantis.json`.
+
+The default `terminal` theme follows [Noctalia](https://github.com/noctalia-dev/noctalia-shell) light and dark palettes when installed, and falls back to your terminal's ANSI colors otherwise.
+
+## Credits
+
+The rendering core, table skins, chart and Mermaid layout, and color presets are adapted from [prismantis](https://github.com/NahumLitvin/prismantis) by Nahum Litvin, used under the MIT license. See [LICENSE-PRISMANTIS](LICENSE-PRISMANTIS) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
