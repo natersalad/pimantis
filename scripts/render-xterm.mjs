@@ -31,11 +31,11 @@ export function renderAnsiToPng(ansiBytes, outPng, opts = {}) {
     const js = readFileSync(join(xtermDir, 'lib', 'xterm.js'), 'utf8')
     const css = readFileSync(join(xtermDir, 'css', 'xterm.css'), 'utf8')
 
-    // Compute pixel size generously so xterm never clips
+    // Compute tight pixel size so xterm matches exact rows/cols with zero dead void
     const cellW = Math.ceil(fontSize * 0.62)
-    const cellH = Math.ceil(fontSize * 1.25)
-    const winW = Math.max(800, cols * cellW + 48)
-    const winH = Math.max(400, rows * cellH + 48)
+    const cellH = Math.ceil(fontSize * 1.18)
+    const winW = Math.max(760, cols * cellW + 32)
+    const winH = Math.max(160, rows * cellH + 32)
 
     writeFileSync(
       html,
@@ -59,7 +59,9 @@ const term = new Terminal({
   rows: ${rows},
   fontFamily: '"JetBrainsMono Nerd Font", "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", monospace',
   fontSize: ${fontSize},
-  lineHeight: 1.15,
+  lineHeight: 1.0,
+  letterSpacing: 0,
+  customGlyphs: true,
   theme: { background: '${bg}', foreground: '${fg}' },
   allowProposedApi: true,
   convertEol: true,

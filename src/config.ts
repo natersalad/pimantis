@@ -57,7 +57,7 @@ export const DEFAULT_CONFIG: PrismantisConfig = {
   groupTable: 'full',
   taskStyle: 'checks',
   listMarker: 'dots',
-  promptStyle: 'framed',
+  promptStyle: 'wide',
   replyStyle: 'off',
   bubbleLabels: 'off',
   clock: 'off',

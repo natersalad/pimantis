@@ -288,14 +288,17 @@ export function renderNode(node: VNode, maxWidth: number, inheritedBg?: string):
   const align = (p.alignItems as string | undefined) ?? 'flex-start'
 
   const borderW = (borderLeft ? 1 : 0) + (borderRight ? 1 : 0)
-  const explicitW = p.width === '100%'
-    ? Math.max(1, maxWidth - marginLeft - marginRight)
-    : typeof p.width === 'number'
-      ? Math.min(p.width, Math.max(1, maxWidth - marginLeft - marginRight))
-      : undefined
+  const availParentW = Math.max(1, maxWidth - marginLeft - marginRight)
+  let explicitW: number | undefined
+  if (typeof p.width === 'number') {
+    explicitW = Math.min(p.width, availParentW)
+  } else if (typeof p.width === 'string') {
+    const pct = /^(\d+(?:\.\d+)?)%$/.exec(p.width.trim())
+    if (pct) explicitW = Math.max(1, Math.floor((availParentW * Number(pct[1])) / 100))
+  }
   const minW = typeof p.minWidth === 'number' ? p.minWidth : 0
 
-  const availOuterW = explicitW ?? Math.max(1, maxWidth - marginLeft - marginRight)
+  const availOuterW = explicitW ?? availParentW
   const innerMaxW = Math.max(1, availOuterW - borderW - padLeft - padRight)
 
   const children = node.children.filter(c => c !== null && c !== undefined && typeof c !== 'boolean')

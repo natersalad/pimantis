@@ -1233,7 +1233,7 @@ var DEFAULT_CONFIG = {
   groupTable: "full",
   taskStyle: "checks",
   listMarker: "dots",
-  promptStyle: "framed",
+  promptStyle: "wide",
   replyStyle: "off",
   bubbleLabels: "off",
   clock: "off",
@@ -1745,9 +1745,17 @@ function renderNode(node, maxWidth, inheritedBg) {
   const justify = p.justifyContent ?? "flex-start";
   const align = p.alignItems ?? "flex-start";
   const borderW = (borderLeft ? 1 : 0) + (borderRight ? 1 : 0);
-  const explicitW = p.width === "100%" ? Math.max(1, maxWidth - marginLeft - marginRight) : typeof p.width === "number" ? Math.min(p.width, Math.max(1, maxWidth - marginLeft - marginRight)) : undefined;
+  const availParentW = Math.max(1, maxWidth - marginLeft - marginRight);
+  let explicitW;
+  if (typeof p.width === "number") {
+    explicitW = Math.min(p.width, availParentW);
+  } else if (typeof p.width === "string") {
+    const pct = /^(\d+(?:\.\d+)?)%$/.exec(p.width.trim());
+    if (pct)
+      explicitW = Math.max(1, Math.floor(availParentW * Number(pct[1]) / 100));
+  }
   const minW = typeof p.minWidth === "number" ? p.minWidth : 0;
-  const availOuterW = explicitW ?? Math.max(1, maxWidth - marginLeft - marginRight);
+  const availOuterW = explicitW ?? availParentW;
   const innerMaxW = Math.max(1, availOuterW - borderW - padLeft - padRight);
   const children = node.children.filter((c) => c !== null && c !== undefined && typeof c !== "boolean");
   let contentLines = [];
@@ -11789,5 +11797,5 @@ export {
   prismantisExtension as default
 };
 
-//# debugId=CFF80C0B882F48CE64756E2164756E21
+//# debugId=7F933DFE0070F68264756E2164756E21
 //# sourceMappingURL=prismantis.js.map
