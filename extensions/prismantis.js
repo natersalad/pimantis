@@ -1282,7 +1282,17 @@ function saveConfig(config, env = process.env, home = homedir2()) {
   writeFileSync(path, JSON.stringify(config, null, 2) + `
 `, "utf8");
 }
+function supportsKittyImages(env = process.env) {
+  if (env.PI_PRISMANTIS_NO_IMAGES === "1")
+    return false;
+  if (env.KITTY_WINDOW_ID || env.GHOSTTY_RESOURCES_DIR || env.HC_TERMINAL_ID)
+    return true;
+  const tp = (env.TERM_PROGRAM ?? "").toLowerCase();
+  const term = (env.TERM ?? "").toLowerCase();
+  return tp.includes("ghostty") || tp.includes("kitty") || tp.includes("wezterm") || term.includes("kitty") || term.includes("ghostty");
+}
 function buildStyle(config, cwd = process.cwd(), env = process.env, home = homedir2()) {
+  const images = supportsKittyImages(env);
   if (config.theme === "terminal") {
     const noctalia = resolveNoctaliaColors(env, home);
     if (noctalia.source === "ansi-fallback") {
@@ -1292,6 +1302,7 @@ function buildStyle(config, cwd = process.cwd(), env = process.env, home = homed
           ...base,
           theme: { ...ANSI_FALLBACK_THEME },
           background: undefined,
+          images,
           cwd,
           home
         },
@@ -1309,6 +1320,7 @@ function buildStyle(config, cwd = process.cwd(), env = process.env, home = homed
       style: {
         ...style,
         background: noctalia.background ?? style.background,
+        images,
         cwd,
         home
       },
@@ -1319,6 +1331,7 @@ function buildStyle(config, cwd = process.cwd(), env = process.env, home = homed
   return {
     style: {
       ...style,
+      images,
       cwd,
       home
     },
@@ -1353,8 +1366,12 @@ var EL = {
   Box: "Box",
   Text: "Text",
   Link: "Link",
+  Image: "Image",
   Fragment
 };
+
+// src/ansi-layout.ts
+import { deflateSync } from "node:zlib";
 
 // src/core/layout.ts
 var WIDE = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{20000}-\u{3FFFD}\u20E3]|\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F/u;
@@ -1453,7 +1470,7 @@ var columnWidths = (natural, available, gap, words = []) => {
 };
 
 // src/ansi-layout.ts
-var ANSI_RE = /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-9;?]*[ -/]*[@-~])/g;
+var ANSI_RE = /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|_[^\x1b]*\x1b\\|\[[0-9;?]*[ -/]*[@-~])/g;
 function stripAnsi(s) {
   return s.replace(ANSI_RE, "");
 }
@@ -1718,6 +1735,36 @@ function renderNode(node, maxWidth, inheritedBg) {
     const spans = [];
     collectSpans(node, { backgroundColor: inheritedBg }, spans);
     return renderSpansToLines(spans, maxWidth, node.props.wrap);
+  }
+  if (node.type === "Image") {
+    const src = node.props.source;
+    const cols = Math.max(1, Number(node.props.columns ?? 16));
+    const rows = Math.max(1, Number(node.props.rows ?? 8));
+    if (!src?.rgba || !src.width || !src.height)
+      return Array.from({ length: rows }, () => " ".repeat(cols));
+    const compressed = deflateSync(Buffer.from(src.rgba, "base64")).toString("base64");
+    const CHUNK = 4096;
+    const params = `a=T,f=32,o=z,s=${src.width},v=${src.height},c=${cols},r=${rows},C=1,q=2`;
+    let seq = "";
+    if (compressed.length <= CHUNK) {
+      seq = `\x1B_G${params};${compressed}\x1B\\`;
+    } else {
+      for (let off = 0;off < compressed.length; off += CHUNK) {
+        const chunk = compressed.slice(off, off + CHUNK);
+        const last = off + CHUNK >= compressed.length;
+        if (off === 0)
+          seq += `\x1B_G${params},m=1;${chunk}\x1B\\`;
+        else if (last)
+          seq += `\x1B_Gm=0;${chunk}\x1B\\`;
+        else
+          seq += `\x1B_Gm=1;${chunk}\x1B\\`;
+      }
+    }
+    const blank = " ".repeat(cols);
+    const lines = [seq + blank];
+    for (let r = 1;r < rows; r++)
+      lines.push(blank);
+    return lines;
   }
   const p = node.props;
   if (p.display === "none")
@@ -7097,7 +7144,7 @@ var PASTE = /<pasted_content id="([^"]*)">\n?([\s\S]*?)\n?<\/pasted_content id="
 var CHAT_SHARE = 0.75;
 var headDot = (style) => style.smallDot ? "●" : "⬤";
 var youHead = (style) => style.bubbleLabels === "small" ? "You ● " : `You  ${headDot(style)} `;
-var claudeHead = (style) => style.bubbleLabels === "small" ? "● Claude" : `${headDot(style)}  Claude`;
+var claudeHead = (style) => style.bubbleLabels === "small" ? "● Pi" : `${headDot(style)}  Pi`;
 var youColor = (theme) => theme.promptBorder ?? theme.diffAdded ?? theme.accent;
 var BUBBLE_STEP = 1.3;
 var darkBackground = (hex) => contrast(hex, "#000000") < contrast(hex, "#ffffff");
@@ -12169,7 +12216,7 @@ var base64 = (bytes) => {
   return btoa(text);
 };
 var pictures = new Map;
-var cellAspect = (style) => style.svgArt ? SVG_CELL_ASPECT : style.gridFace ? 2.5 : 2;
+var cellAspect = (style) => style.svgArt ? SVG_CELL_ASPECT : style.gridFace ? 2.5 : 2.25;
 var piePicture = (el, style, pie, key) => {
   const Image = "Image" in el ? el.Image : null;
   const palette = diagramPalette(style.theme);
@@ -12640,7 +12687,14 @@ async function openSetupModal(ctx, config, cwd, onApply, initialStepArg) {
           const absIdx = startOpt + idx;
           const label = opt === currentSaved ? `[ ${opt} (now) ]` : `[ ${opt} ]`;
           if (absIdx === optionIdx) {
-            return accentBg ? `${accentBg}\x1B[1;97m${label}\x1B[0m` : `\x1B[7;1m${label}\x1B[0m`;
+            let onAccentFg = "\x1B[38;2;255;255;255m";
+            if (/^#[0-9a-fA-F]{6}$/.test(accent)) {
+              const n = parseInt(accent.slice(1), 16);
+              const lum = (0.299 * (n >> 16 & 255) + 0.587 * (n >> 8 & 255) + 0.114 * (n & 255)) / 255;
+              if (lum > 0.6)
+                onAccentFg = "\x1B[38;2;23;29;30m";
+            }
+            return accentBg ? `${accentBg}${onAccentFg}\x1B[1m${label}\x1B[0m` : `\x1B[7;1m${label}\x1B[0m`;
           }
           return `${fgEsc}${label}\x1B[0m`;
         });
@@ -13018,5 +13072,5 @@ export {
   prismantisExtension as default
 };
 
-//# debugId=34B9EA819EE2581264756E2164756E21
+//# debugId=213576BD3847821B64756E2164756E21
 //# sourceMappingURL=prismantis.js.map

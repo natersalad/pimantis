@@ -112,7 +112,16 @@ export interface BuiltStyle {
   noctalia: NoctaliaResolution | null
 }
 
+function supportsKittyImages(env = process.env): boolean {
+  if (env.PI_PRISMANTIS_NO_IMAGES === '1') return false
+  if (env.KITTY_WINDOW_ID || env.GHOSTTY_RESOURCES_DIR || env.HC_TERMINAL_ID) return true
+  const tp = (env.TERM_PROGRAM ?? '').toLowerCase()
+  const term = (env.TERM ?? '').toLowerCase()
+  return tp.includes('ghostty') || tp.includes('kitty') || tp.includes('wezterm') || term.includes('kitty') || term.includes('ghostty')
+}
+
 export function buildStyle(config: PrismantisConfig, cwd = process.cwd(), env = process.env, home = homedir()): BuiltStyle {
+  const images = supportsKittyImages(env)
   if (config.theme === 'terminal') {
     const noctalia = resolveNoctaliaColors(env, home)
     if (noctalia.source === 'ansi-fallback') {
@@ -122,6 +131,7 @@ export function buildStyle(config: PrismantisConfig, cwd = process.cwd(), env = 
           ...base,
           theme: { ...ANSI_FALLBACK_THEME },
           background: undefined,
+          images,
           cwd,
           home,
         },
@@ -139,6 +149,7 @@ export function buildStyle(config: PrismantisConfig, cwd = process.cwd(), env = 
       style: {
         ...style,
         background: noctalia.background ?? style.background,
+        images,
         cwd,
         home,
       },
@@ -150,6 +161,7 @@ export function buildStyle(config: PrismantisConfig, cwd = process.cwd(), env = 
   return {
     style: {
       ...style,
+      images,
       cwd,
       home,
     },

@@ -1,7 +1,8 @@
+import { deflateSync } from 'node:zlib'
 import type { VElement, VNode } from './jsx-runtime'
 import { width as graphemeWidth, graphemes } from './core/layout'
 
-const ANSI_RE = /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-9;?]*[ -/]*[@-~])/g
+const ANSI_RE = /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|_[^\x1b]*\x1b\\|\[[0-9;?]*[ -/]*[@-~])/g
 
 export function stripAnsi(s: string): string {
   return s.replace(ANSI_RE, '')
@@ -257,6 +258,32 @@ export function renderNode(node: VNode, maxWidth: number, inheritedBg?: string):
     const spans: Span[] = []
     collectSpans(node, { backgroundColor: inheritedBg }, spans)
     return renderSpansToLines(spans, maxWidth, node.props.wrap as string | undefined)
+  }
+
+  if (node.type === 'Image') {
+    const src = node.props.source as { rgba?: string; width?: number; height?: number } | undefined
+    const cols = Math.max(1, Number(node.props.columns ?? 16))
+    const rows = Math.max(1, Number(node.props.rows ?? 8))
+    if (!src?.rgba || !src.width || !src.height) return Array.from({ length: rows }, () => ' '.repeat(cols))
+    const compressed = deflateSync(Buffer.from(src.rgba, 'base64')).toString('base64')
+    const CHUNK = 4096
+    const params = `a=T,f=32,o=z,s=${src.width},v=${src.height},c=${cols},r=${rows},C=1,q=2`
+    let seq = ''
+    if (compressed.length <= CHUNK) {
+      seq = `\x1b_G${params};${compressed}\x1b\\`
+    } else {
+      for (let off = 0; off < compressed.length; off += CHUNK) {
+        const chunk = compressed.slice(off, off + CHUNK)
+        const last = off + CHUNK >= compressed.length
+        if (off === 0) seq += `\x1b_G${params},m=1;${chunk}\x1b\\`
+        else if (last) seq += `\x1b_Gm=0;${chunk}\x1b\\`
+        else seq += `\x1b_Gm=1;${chunk}\x1b\\`
+      }
+    }
+    const blank = ' '.repeat(cols)
+    const lines = [seq + blank]
+    for (let r = 1; r < rows; r++) lines.push(blank)
+    return lines
   }
 
   // Box

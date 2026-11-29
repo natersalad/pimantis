@@ -1,4 +1,4 @@
-export type VNodeType = 'Box' | 'Text' | 'Link' | 'Fragment' | ((props: Record<string, unknown>) => VNode)
+export type VNodeType = 'Box' | 'Text' | 'Link' | 'Image' | 'Fragment' | ((props: Record<string, unknown>) => VNode)
 
 export interface VElement {
   type: VNodeType
@@ -33,5 +33,6 @@ export const EL = {
   Box: 'Box' as const,
   Text: 'Text' as const,
   Link: 'Link' as const,
+  Image: 'Image' as const,
   Fragment,
 }

@@ -3053,7 +3053,7 @@ const headDot = (style: Pick<Style, 'smallDot'>): string => (style.smallDot ? '�
 
 const youHead = (style: Style): string => style.bubbleLabels === 'small' ? 'You ● ' : `You  ${headDot(style)} `
 
-const claudeHead = (style: Style): string => style.bubbleLabels === 'small' ? '● Claude' : `${headDot(style)}  Claude`
+const claudeHead = (style: Style): string => style.bubbleLabels === 'small' ? '● Pi' : `${headDot(style)}  Pi`
 
 const youColor = (theme: Theme): string | undefined => theme.promptBorder ?? theme.diffAdded ?? theme.accent
 

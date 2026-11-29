@@ -281,9 +281,15 @@ export async function openSetupModal(
             const absIdx = startOpt + idx
             const label = opt === currentSaved ? `[ ${opt} (now) ]` : `[ ${opt} ]`
             if (absIdx === optionIdx) {
-              // Highlighted active option (inverted or accent pill)
+              // Compute explicit RGB contrasting text so light-mode ANSI 97 never turns dark
+              let onAccentFg = '\x1b[38;2;255;255;255m'
+              if (/^#[0-9a-fA-F]{6}$/.test(accent)) {
+                const n = parseInt(accent.slice(1), 16)
+                const lum = (0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255
+                if (lum > 0.6) onAccentFg = '\x1b[38;2;23;29;30m'
+              }
               return accentBg
-                ? `${accentBg}\x1b[1;97m${label}\x1b[0m`
+                ? `${accentBg}${onAccentFg}\x1b[1m${label}\x1b[0m`
                 : `\x1b[7;1m${label}\x1b[0m`
             }
             return `${fgEsc}${label}\x1b[0m`

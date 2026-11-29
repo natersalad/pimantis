@@ -383,7 +383,7 @@ const base64 = (bytes: Uint8Array) => {
 
 const pictures = new Map<string, string>()
 
-const cellAspect = (style: Style) => (style.svgArt ? SVG_CELL_ASPECT : style.gridFace ? 2.5 : 2)
+const cellAspect = (style: Style) => (style.svgArt ? SVG_CELL_ASPECT : style.gridFace ? 2.5 : 2.25)
 
 const piePicture = (el: ElementTable, style: Style, pie: Pie, key: string): RenderElement | null => {
   const Image = 'Image' in el ? el.Image : null
