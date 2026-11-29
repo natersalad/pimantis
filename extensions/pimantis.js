@@ -1374,6 +1374,7 @@ var EL = {
 
 // src/ansi-layout.ts
 import { deflateSync } from "node:zlib";
+import { getCellDimensions } from "@earendil-works/pi-tui";
 
 // src/core/layout.ts
 var WIDE = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{20000}-\u{3FFFD}\u20E3]|\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F/u;
@@ -1744,9 +1745,17 @@ function renderNode(node, maxWidth, inheritedBg) {
     const rows = Math.max(1, Number(node.props.rows ?? 8));
     if (!src?.rgba || !src.width || !src.height)
       return Array.from({ length: rows }, () => " ".repeat(cols));
+    const cell = (() => {
+      try {
+        return getCellDimensions();
+      } catch {
+        return { widthPx: 9, heightPx: 20 };
+      }
+    })();
+    const reserveCols = Math.max(cols, Math.ceil(rows * cell.heightPx * (src.width / src.height) / Math.max(1, cell.widthPx)));
     const compressed = deflateSync(Buffer.from(src.rgba, "base64")).toString("base64");
     const CHUNK = 4096;
-    const params = `a=T,f=32,o=z,s=${src.width},v=${src.height},c=${cols},r=${rows},C=1,q=2`;
+    const params = `a=T,f=32,o=z,s=${src.width},v=${src.height},r=${rows},C=1,q=2`;
     let seq = "";
     if (compressed.length <= CHUNK) {
       seq = `\x1B_G${params};${compressed}\x1B\\`;
@@ -1762,7 +1771,7 @@ function renderNode(node, maxWidth, inheritedBg) {
           seq += `\x1B_Gm=1;${chunk}\x1B\\`;
       }
     }
-    const blank = " ".repeat(cols);
+    const blank = " ".repeat(reserveCols);
     const lines = [seq + blank];
     for (let r = 1;r < rows; r++)
       lines.push(blank);
@@ -13074,5 +13083,5 @@ export {
   prismantisExtension as default
 };
 
-//# debugId=00865BC2FEF8F1C764756E2164756E21
+//# debugId=30172283553B3EEE64756E2164756E21
 //# sourceMappingURL=pimantis.js.map

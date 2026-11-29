@@ -1,4 +1,5 @@
 import { deflateSync } from 'node:zlib'
+import { getCellDimensions } from '@earendil-works/pi-tui'
 import type { VElement, VNode } from './jsx-runtime'
 import { width as graphemeWidth, graphemes } from './core/layout'
 
@@ -265,9 +266,22 @@ export function renderNode(node: VNode, maxWidth: number, inheritedBg?: string):
     const cols = Math.max(1, Number(node.props.columns ?? 16))
     const rows = Math.max(1, Number(node.props.rows ?? 8))
     if (!src?.rgba || !src.width || !src.height) return Array.from({ length: rows }, () => ' '.repeat(cols))
+    const cell = (() => {
+      try {
+        return getCellDimensions()
+      } catch {
+        return { widthPx: 9, heightPx: 20 }
+      }
+    })()
+    // Omit `c=` in Kitty graphics so Ghostty/Kitty preserves exact 1:1 pixel aspect ratio (a true circle),
+    // and reserve enough horizontal spacer columns for the real cell aspect ratio so the legend sits cleanly beside it.
+    const reserveCols = Math.max(
+      cols,
+      Math.ceil((rows * cell.heightPx * (src.width / src.height)) / Math.max(1, cell.widthPx)),
+    )
     const compressed = deflateSync(Buffer.from(src.rgba, 'base64')).toString('base64')
     const CHUNK = 4096
-    const params = `a=T,f=32,o=z,s=${src.width},v=${src.height},c=${cols},r=${rows},C=1,q=2`
+    const params = `a=T,f=32,o=z,s=${src.width},v=${src.height},r=${rows},C=1,q=2`
     let seq = ''
     if (compressed.length <= CHUNK) {
       seq = `\x1b_G${params};${compressed}\x1b\\`
@@ -280,7 +294,7 @@ export function renderNode(node: VNode, maxWidth: number, inheritedBg?: string):
         else seq += `\x1b_Gm=1;${chunk}\x1b\\`
       }
     }
-    const blank = ' '.repeat(cols)
+    const blank = ' '.repeat(reserveCols)
     const lines = [seq + blank]
     for (let r = 1; r < rows; r++) lines.push(blank)
     return lines
