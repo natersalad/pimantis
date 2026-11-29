@@ -12,11 +12,21 @@ import {
   type PrismantisConfig,
 } from './config'
 import { renderAssistantLines, renderUserLines } from './renderer'
+import { openSetupModal } from './setup-modal'
 import type { Style } from './core/theme'
 
 const SENTINEL_PREFIX = '\u0000PRISMANTIS:'
 const SENTINEL_SUFFIX = '\u0000'
 const ORIG_RENDER_SYM = Symbol.for('pi.prismantis.origMarkdownRender')
+const STYLE_VERSION_SYM = Symbol.for('pi.prismantis.styleVersion')
+
+function getStyleVersion(): number {
+  return Number((globalThis as Record<symbol, unknown>)[STYLE_VERSION_SYM] ?? 0)
+}
+
+function bumpStyleVersion(): void {
+  ;(globalThis as Record<symbol, unknown>)[STYLE_VERSION_SYM] = getStyleVersion() + 1
+}
 
 // Bounded render cache keyed by monotonically increasing token ID
 const renderedCache = new Map<string, string[]>()
@@ -39,7 +49,13 @@ function installMarkdownPatch(): void {
   proto[ORIG_RENDER_SYM] = origRender
 
   proto.render = function patchedRender(this: Record<string, unknown>, width: number): string[] {
-    if (this.cachedLines && this.cachedText === this.text && this.cachedWidth === width) {
+    const sv = getStyleVersion()
+    if (
+      this.cachedLines &&
+      this.cachedText === this.text &&
+      this.cachedWidth === width &&
+      this.__prismantisStyleVersion === sv
+    ) {
       return this.cachedLines as string[]
     }
     const paddingX = Number(this.paddingX ?? 0)
@@ -68,11 +84,13 @@ function installMarkdownPatch(): void {
         for (let i = 0; i < paddingY; i++) out.push(' '.repeat(width))
         this.cachedText = this.text
         this.cachedWidth = width
+        this.__prismantisStyleVersion = sv
         this.cachedLines = out.length > 0 ? out : ['']
         return this.cachedLines as string[]
       }
     }
 
+    this.__prismantisStyleVersion = sv
     return origRender.call(this, width)
   }
 }
@@ -172,6 +190,7 @@ export default function prismantisExtension(pi: ExtensionAPI) {
   const rebuildStyle = () => {
     built = buildStyle(config, cwd)
     currentStyle = built.style
+    bumpStyleVersion()
   }
 
   const syncPiTheme = (ctx: ExtensionContext) => {
@@ -362,22 +381,17 @@ export default function prismantisExtension(pi: ExtensionAPI) {
         return
       }
       if (sub === 'setup') {
-        const keys = Object.keys(SETTING_CHOICES)
-        const items = keys.map((k) => `${k}: ${String(config[k])}`)
-        const picked = await ctx.ui.select('Prismantis setup (select a setting to cycle)', items)
-        if (!picked) return
-        const key = picked.split(':')[0]!.trim()
-        const choices = SETTING_CHOICES[key]!
-        const chosen = await ctx.ui.select(
-          `Set ${key} (current: ${String(config[key])})`,
-          choices.map(String),
+        await openSetupModal(
+          ctx,
+          config,
+          cwd,
+          (next) => {
+            config = next
+            rebuildStyle()
+            syncPiTheme(ctx)
+          },
+          tokens[1],
         )
-        if (chosen === undefined) return
-        config[key] = chosen === 'true' ? true : chosen === 'false' ? false : chosen
-        saveConfig(config)
-        rebuildStyle()
-        if (key === 'theme') syncPiTheme(ctx)
-        ctx.ui.notify(`Prismantis ${key} = ${String(config[key])}`, 'info')
         return
       }
 

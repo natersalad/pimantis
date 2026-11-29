@@ -2,7 +2,7 @@
 import { existsSync as existsSync3, unwatchFile, watchFile } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { join as join4 } from "node:path";
-import { Markdown, visibleWidth as visibleWidth2 } from "@earendil-works/pi-tui";
+import { Markdown, visibleWidth as visibleWidth3 } from "@earendil-works/pi-tui";
 
 // src/config.ts
 import { existsSync as existsSync2, mkdirSync, readFileSync as readFileSync2, writeFileSync } from "node:fs";
@@ -1359,6 +1359,7 @@ var EL = {
 // src/core/layout.ts
 var WIDE = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{20000}-\u{3FFFD}\u20E3]|\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F/u;
 var segmenter = new Intl.Segmenter;
+var DEFAULT_COLUMNS = 100;
 var graphemes = (s) => [...segmenter.segment(s)].map((g) => g.segment);
 var cells = (s) => /^[ -~]*$/.test(s) ? [...s] : graphemes(s).flatMap((g) => WIDE.test(g) ? [g, ""] : [g]);
 var ZERO = /^[\p{M}\p{Default_Ignorable_Code_Point}]+$/u;
@@ -4396,6 +4397,17 @@ var toolHref = (reach, path) => {
   return href.length <= LINK_MAX && !launches(href) ? href : undefined;
 };
 var pieceText = (pieces) => pieces.map((p) => p.text).join("");
+var drawPieces = (el, style, pieces) => {
+  const hrefs = pieces.map((p) => p.path === undefined ? undefined : toolHref(style, p.path)).map((href) => href && opens(style, href) ? href : undefined);
+  return hrefs.some(Boolean) ? pieces.map((p, i) => {
+    const href = hrefs[i];
+    return href ? /* @__PURE__ */ h(el.Link, {
+      key: `p${i}`,
+      href,
+      label: p.text
+    }) : p.text;
+  }) : pieceText(pieces);
+};
 var decoded = (text) => {
   try {
     return decodeURIComponent(text);
@@ -6023,9 +6035,94 @@ var restSource = ({ Text }, rest, room) => {
     dimColor: true
   }, `… +${lines.length - fit} lines · /prismantis copy for the whole reply`)];
 };
+var VERBS2 = {
+  Bash: "Ran",
+  PowerShell: "Ran",
+  Read: "Read",
+  Write: "Wrote",
+  Edit: "Edited",
+  MultiEdit: "Edited",
+  NotebookEdit: "Edited",
+  Grep: "Searched",
+  Glob: "Listed",
+  WebFetch: "Fetched",
+  WebSearch: "Searched the web for",
+  Agent: "Delegated",
+  Task: "Delegated"
+};
+var field = (input, ...keys) => {
+  if (input === null || typeof input !== "object")
+    return;
+  for (const k of keys) {
+    const v = input[k];
+    if (typeof v === "string" && v.trim() !== "")
+      return v.replace(CONTROL, "");
+  }
+  return;
+};
+var TARGET_FIELDS = ["file_path", "notebook_path", "path", "pattern", "url", "query", "description", "skill"];
+var statusColor = (t, row) => row.isErrored ? t.codeFlag : row.isInterrupted ? t.codeComment : row.isRunning ? t.accent : t.number;
+var toolDim = (style) => style.toolStyle !== "classic";
+var runningDot = (style, running) => !running ? "●" : style.runningDot === "ring" ? "◌" : style.dotDark ? " " : "●";
+var toolGutter = ({ Box, Text }, style, color, running) => style.toolStyle.startsWith("tree") ? /* @__PURE__ */ h(Box, {
+  width: 4,
+  flexShrink: 0
+}, /* @__PURE__ */ h(Text, {
+  color
+}, "  ⎿ ")) : /* @__PURE__ */ h(Box, {
+  width: 2,
+  flexShrink: 0
+}, /* @__PURE__ */ h(Text, {
+  color
+}, runningDot(style, running)));
+var toolLayout = (el, style, columns, label, color, running, text) => {
+  const { Box, Text } = el;
+  if (style.toolStyle !== "chat")
+    return /* @__PURE__ */ h(Box, {
+      flexDirection: "row"
+    }, toolGutter(el, style, color, running), text);
+  const w = Math.min(width(label) + 2, Math.max(20, Math.floor(columns * 0.6)));
+  return /* @__PURE__ */ h(Box, {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    width: "100%"
+  }, /* @__PURE__ */ h(Box, {
+    width: w,
+    flexDirection: "row"
+  }, text, /* @__PURE__ */ h(Text, {
+    color
+  }, ` ${runningDot(style, running)}`)));
+};
 var slashes = (path) => path.replace(/\\/g, "/").replace(/\/+$/, "");
+var folded = (path) => /^[a-z]:(\/|$)/i.test(path) ? path.toLowerCase() : path;
+var shortPath = (style, path) => {
+  const target = folded(slashes(path));
+  for (const [root, home] of [[style.cwd, false], [style.home, true]]) {
+    const base = folded(slashes(root));
+    if (base !== "" && target.startsWith(`${base}/`))
+      return home ? `~${path.slice(base.length)}` : path.slice(base.length + 1);
+  }
+  return path;
+};
+var compactPath = (path) => {
+  const parts = path.split("/");
+  if (!path.startsWith("/") || parts.length <= 6)
+    return path;
+  return [...parts.slice(0, 3), "…", ...parts.slice(-2)].join("/");
+};
+var sameDir = (a, b) => a !== "" && folded(slashes(a)) === folded(slashes(b));
+var shortTarget = (places, path) => sameDir(places.cwd, path) ? "." : sameDir(places.home, path) ? "~" : compactPath(shortPath(places, path));
+var PATH_FIELDS = ["file_path", "notebook_path", "path"];
 var FILE_TOOLS = new Set(["Read", "Edit", "MultiEdit", "Write", "NotebookEdit", "Grep", "Glob"]);
+var toolPath = (tool, path) => tool !== undefined && FILE_TOOLS.has(tool) ? path : undefined;
+var targetOf = (style, input, fields) => {
+  const target = field(input, ...fields);
+  const path = target !== undefined && PATH_FIELDS.some((k) => field(input, k) === target) ? target : undefined;
+  return { target: path === undefined ? target : shortPath(style, path), path };
+};
+var DIFF_LINES = 20;
 var DIFF_MAX = 400;
+var DIFF_EXTRA = 5000;
 var HEX = /^#[0-9a-f]{6}$/i;
 var channels = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 var tint = (base, color, share) => {
@@ -6055,6 +6152,85 @@ var fullHue = (hex) => {
   const pure = [[1, x, 0], [x, 1, 0], [0, 1, x], [0, x, 1], [x, 0, 1], [1, 0, x]][Math.floor(sector)];
   return `#${pure.map((v) => Math.round(v * 255).toString(16).padStart(2, "0")).join("")}`;
 };
+var diffTint = (text, color) => {
+  if (!text || !color || !HEX.test(text) || !HEX.test(color))
+    return;
+  const dark = contrast(text, "#000000") >= contrast(text, "#ffffff");
+  const base = dark ? "#000000" : "#ffffff";
+  const hue = fullHue(color);
+  let share = dark ? 0.3 : 0.2;
+  while (share > 0.05 && contrast(text, tint(base, hue, share)) < TEXT_CONTRAST)
+    share -= 0.01;
+  return tint(base, hue, share);
+};
+var diffLines = (output) => {
+  if (output === null || typeof output !== "object")
+    return;
+  const out = output;
+  if (!Array.isArray(out.structuredPatch) || out.structuredPatch.length === 0)
+    return;
+  const rows = [];
+  for (const [index, hunk] of out.structuredPatch.entries()) {
+    if (typeof hunk?.oldStart !== "number" || typeof hunk.newStart !== "number" || !Array.isArray(hunk.lines))
+      return;
+    rows.push(...hunkRows(hunk.lines, hunk.oldStart, hunk.newStart, index));
+  }
+  return rows;
+};
+var hunkRows = (lines, oldStart, newStart, hunk) => {
+  const rows = [];
+  let [o, n] = [oldStart, newStart];
+  for (const l of lines) {
+    if (typeof l !== "string")
+      continue;
+    const mark = l[0] === "+" || l[0] === "-" || l[0] === "\\" ? l[0] : " ";
+    let num = 0;
+    if (mark === "-")
+      num = o++;
+    else if (mark !== "\\") {
+      if (mark === " ")
+        o++;
+      num = n++;
+    }
+    rows.push({ mark, num, text: l.slice(1).replace(CONTROL, ""), hunk });
+  }
+  return rows;
+};
+var realLines = (rows) => rows.filter((r) => r.mark !== "\\").length;
+var firstLines = (rows, count) => {
+  let [end, seen] = [0, 0];
+  while (end < rows.length && (rows[end].mark === "\\" || seen < count))
+    if (rows[end++].mark !== "\\")
+      seen++;
+  return rows.slice(0, end);
+};
+var EXTENSIONS = {
+  mts: "typescript",
+  cts: "typescript",
+  mjs: "javascript",
+  cjs: "javascript",
+  pyi: "python",
+  rs: "rust",
+  h: "c",
+  cc: "cpp",
+  cxx: "cpp",
+  hpp: "cpp",
+  hh: "cpp",
+  hxx: "cpp",
+  jsonc: "json",
+  htm: "html",
+  tf: "hcl"
+};
+var pathLanguage = (path) => {
+  const name = path?.split(/[\\/]/).pop() ?? "";
+  if (/^(Dockerfile|Containerfile)(\.|$)/i.test(name))
+    return "dockerfile";
+  const dot = name.lastIndexOf(".");
+  const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+  if (Object.hasOwn(EXTENSIONS, ext))
+    return EXTENSIONS[ext];
+  return ext && grammarFor(ext) ? ext : undefined;
+};
 var lifted = new Map;
 var onTint = (color, bg) => {
   if (!color || !HEX.test(color) || !HEX.test(bg) || contrast(color, bg) >= TEXT_CONTRAST)
@@ -6067,8 +6243,95 @@ var onTint = (color, bg) => {
     return tint(color, toward, share);
   });
 };
+var fileSegments = (style, path, lines) => {
+  const lang = pathLanguage(path);
+  return (lang === undefined ? null : segmentRows(style, lines, lang)) ?? lines.map((text) => text ? [{ text, italic: false }] : []);
+};
+var diffSegments = (style, rows, path) => {
+  const out = rows.map((r) => (r.mark === "-" || r.mark === "\\") && r.text ? [{ text: r.text, italic: false }] : []);
+  let start = 0;
+  while (start < rows.length) {
+    let end = start;
+    while (end < rows.length && rows[end].hunk === rows[start].hunk)
+      end++;
+    const after = Array.from({ length: end - start }, (_, i) => start + i).filter((r) => rows[r].mark === " " || rows[r].mark === "+");
+    const now = fileSegments(style, path, after.map((r) => rows[r].text));
+    after.forEach((r, i) => out[r] = now[i]);
+    start = end;
+  }
+  return out;
+};
+var WORD_SHARE = 0.3;
+var wordTint = (text, color) => {
+  const row = diffTint(text, color);
+  return row && tint(row, color, WORD_SHARE);
+};
 var WORD2 = /\w+|\s+|[^\w\s]/g;
+var WORD_CELLS = 40000;
+var WORD_CHANGE = 0.5;
+var solid = (unit) => /\S/.test(unit);
+var unitsOf = (segs) => segs.flatMap((s) => s.text.match(WORD2) ?? []);
+var keptUnits = (a, b) => {
+  const width = b.length + 1;
+  const lcs = new Uint16Array((a.length + 1) * width);
+  for (let i = a.length - 1;i >= 0; i--) {
+    for (let j = b.length - 1;j >= 0; j--)
+      lcs[i * width + j] = a[i] === b[j] ? lcs[(i + 1) * width + j + 1] + 1 : Math.max(lcs[(i + 1) * width + j], lcs[i * width + j + 1]);
+  }
+  const kept = [a.map(() => false), b.map(() => false)];
+  for (let i = 0, j = 0;i < a.length && j < b.length; ) {
+    if (a[i] === b[j])
+      kept[0][i++] = kept[1][j++] = true;
+    else if (lcs[(i + 1) * width + j] >= lcs[i * width + j + 1])
+      i++;
+    else
+      j++;
+  }
+  return kept;
+};
+var changedUnits = (units, kept) => {
+  const changed = units.map((u, i) => !kept[i] && solid(u));
+  return units.map((_, i) => changed[i] || !kept[i] && changed[i - 1] === true && changed[i + 1] === true);
+};
+var weight = (units, flags) => units.reduce((n, u, i) => solid(u) && (!flags || flags[i]) ? n + u.length : n, 0);
 var wordDiffs = new Map;
+var wordDiff = (a, b) => {
+  if (a.length * b.length > WORD_CELLS)
+    return null;
+  return remember(wordDiffs, `${a.join("\x01")}
+${b.join("\x01")}`, () => {
+    const kept = keptUnits(a, b);
+    const flags = [changedUnits(a, kept[0]), changedUnits(b, kept[1])];
+    const changed = weight(a, flags[0]) + weight(b, flags[1]);
+    return changed === 0 || changed > (weight(a) + weight(b)) * WORD_CHANGE ? null : flags;
+  });
+};
+var runOf2 = (rows, from, mark, hunk) => {
+  const at = [];
+  let end = from;
+  for (;end < rows.length && rows[end].hunk === hunk && (rows[end].mark === mark || rows[end].mark === "\\"); end++)
+    if (rows[end].mark === mark)
+      at.push(end);
+  return [at, end];
+};
+var wordFlags = (rows, segments) => {
+  const flags = rows.map(() => null);
+  for (let i = 0;i < rows.length; ) {
+    if (rows[i].mark !== "-") {
+      i++;
+      continue;
+    }
+    const [removed, mid] = runOf2(rows, i, "-", rows[i].hunk);
+    const [added, end] = runOf2(rows, mid, "+", rows[i].hunk);
+    for (let k = 0;k < Math.min(removed.length, added.length); k++) {
+      const diff = wordDiff(unitsOf(segments[removed[k]]), unitsOf(segments[added[k]]));
+      if (diff)
+        [flags[removed[k]], flags[added[k]]] = diff;
+    }
+    i = Math.max(end, i + 1);
+  }
+  return flags;
+};
 var merged = (pieces) => pieces.reduce((acc, p) => {
   const last = acc[acc.length - 1];
   if (last && last.color === p.color && last.italic === p.italic && last.word === p.word)
@@ -6160,6 +6423,13 @@ var drawCode = ({ Text }, style, pieces, bg, word, key, band) => {
     }, p.text);
   });
 };
+var spend = (budget, cost) => {
+  if (cost > budget.left)
+    return false;
+  budget.left -= cost;
+  return true;
+};
+var filePieces = (style, path, lines) => fileSegments(style, path, lines).map((segs) => tabbed(wordPieces(segs, null)));
 var onBand = (color, band) => {
   const lifted = band && color ? onTint(color, band) : undefined;
   return lifted ? { hover: { color: lifted } } : {};
@@ -6178,6 +6448,179 @@ var numberedLine = (el, style, label, pieces, key, band) => [
     ...lift(style.theme.codeText, band)
   }, drawCode(el, style, pieces, undefined, undefined, `${key}.c`, band))
 ];
+var partCost = (part) => Math.max(1, part.reduce((m, p) => m + (p.color || p.italic || p.word ? 2 : 1), 0));
+var lineCost = (parts, bar, note, row = 0) => parts.reduce((n, part) => n + (bar ? 8 : 6) + row + partCost(part), 0) - (note ? 0 : bar ? 9 : 7);
+var plainParts = (text) => [text ? [{ text, italic: false, word: false }] : []];
+var UNTINTED = { "+": undefined, "-": undefined, " ": undefined, "\\": undefined };
+var markColors = (theme) => ({ ...UNTINTED, "+": theme.diffAdded ?? theme.number, "-": theme.diffRemoved ?? theme.codeFlag, "\\": theme.codeText });
+var diffPaint = (style, gutter) => {
+  const t = style.theme;
+  const marks = markColors(t);
+  const tinted = style.diffStyle === "card" || style.diffStyle === "full";
+  const lines = { ...UNTINTED, "+": diffTint(t.codeText, marks["+"]), "-": diffTint(t.codeText, marks["-"]) };
+  return {
+    look: style.diffStyle,
+    gutter,
+    marks,
+    tints: tinted ? lines : UNTINTED,
+    words: tinted ? { ...UNTINTED, "+": wordTint(t.codeText, marks["+"]), "-": wordTint(t.codeText, marks["-"]) } : lines
+  };
+};
+var codeRoom = (paint, columns) => columns === undefined ? undefined : columns - 5 - (paint.look === "card" ? 4 : 0) - (paint.look === "bar" ? 2 : 0) - paint.gutter - 3;
+var barOf = (mark) => mark === " " || mark === "\\" ? "  " : "▌ ";
+var markOf2 = (mark) => mark === "\\" ? "  " : `${mark} `;
+var numberOf = (paint, r, k) => `${k || r.mark === "\\" ? " ".repeat(paint.gutter) : String(r.num).padStart(paint.gutter)} `;
+var lineRows = (el, style, paint, r, i, parts) => {
+  const bg = paint.tints[r.mark];
+  return parts.map((part, k) => /* @__PURE__ */ h(el.Box, {
+    key: k ? `d${i}.${k}` : `d${i}`,
+    flexDirection: "row",
+    ...bg ? { backgroundColor: bg } : {}
+  }, lineText(el, style, paint, r, `d${i}.${k}`, k, part, 0, false)));
+};
+var diffShape = (style, shown, path, columns) => {
+  const paint = diffPaint(style, String(Math.max(0, ...shown.map((r) => r.num))).length);
+  const segments = diffSegments(style, shown, path);
+  const flags = wordFlags(shown, segments);
+  const room = codeRoom(paint, columns);
+  return {
+    paint,
+    room,
+    lines: shown.map((r, i) => ({ r, i, parts: visualRows(tabbed(wordPieces(segments[i], flags[i] ?? null)), room), gap: i > 0 && r.hunk !== shown[i - 1].hunk }))
+  };
+};
+var gapRow = (el, paint, key) => /* @__PURE__ */ h(el.Text, {
+  key,
+  dimColor: true
+}, paint.look === "bar" ? "  ..." : "...");
+var TEXT_ROW = 2;
+var afforded = (line, paint, budget, row) => {
+  const gap = line.gap && spend(budget, 2);
+  if (spend(budget, lineCost(line.parts, paint.look === "bar", line.r.mark === "\\", row)))
+    return { ...line, gap };
+  return { ...line, gap, parts: line.r.mark === "\\" ? [] : plainParts(line.r.text) };
+};
+var diffBody = (el, style, shown, path, columns, budget) => {
+  const { paint, lines } = diffShape(style, shown, path, columns);
+  return lines.map((line) => afforded(line, paint, budget, 0)).flatMap(({ r, i, parts, gap }) => [...gap ? [gapRow(el, paint, `gap${i}`)] : [], ...lineRows(el, style, paint, r, i, parts)]);
+};
+var lineText = (el, style, paint, r, key, k, part, pad, fill = true) => {
+  const { Text } = el;
+  const bg = paint.tints[r.mark];
+  const on = bg && fill ? { backgroundColor: bg } : {};
+  const code = style.theme.codeText;
+  return [
+    ...paint.look === "bar" ? [/* @__PURE__ */ h(Text, {
+      key: `${key}.b`,
+      color: paint.marks[r.mark],
+      ...on
+    }, barOf(r.mark))] : [],
+    /* @__PURE__ */ h(Text, {
+      key: `${key}.n`,
+      dimColor: true,
+      ...on
+    }, heldLabel(style, numberOf(paint, r, k), r.text)),
+    /* @__PURE__ */ h(Text, {
+      key: `${key}.m`,
+      color: paint.marks[r.mark],
+      dimColor: r.mark === " ",
+      ...on
+    }, markOf2(r.mark)),
+    /* @__PURE__ */ h(Text, {
+      key: `${key}.c`,
+      color: bg ? onTint(code, bg) : code,
+      ...on
+    }, drawCode(el, style, part, bg, paint.words[r.mark], key)),
+    ...bg && pad > 0 ? [/* @__PURE__ */ h(Text, {
+      key: `${key}.p`,
+      ...on
+    }, " ".repeat(pad))] : []
+  ];
+};
+var diffText = (el, style, shown, path, columns, budget) => {
+  const { paint, room, lines } = diffShape(style, shown, path, columns);
+  const kept = lines.map((line) => afforded(line, paint, budget, TEXT_ROW));
+  const lead = (paint.look === "bar" ? 2 : 0) + paint.gutter + 3;
+  const used = (part) => lead + (part.length ? width(part.map((p) => p.text).join("")) : 1);
+  const fits = room !== undefined && room >= DIFF_ROOM;
+  const span = !fits ? 0 : paint.look === "full" ? lead + room : Math.max(0, ...kept.flatMap((l) => l.parts.map(used)));
+  const rows = kept.flatMap(({ r, i, parts, gap }) => [
+    ...gap ? [[gapRow(el, paint, `t${i}.g`)]] : [],
+    ...parts.map((part, k) => lineText(el, style, paint, r, `t${i}.${k}`, k, part, span - used(part)))
+  ]);
+  return /* @__PURE__ */ h(el.Text, {
+    key: "rows"
+  }, rows.flatMap((row, n) => n ? [`
+`, ...row] : row));
+};
+var diffBox = (el, style, rows, fold, id, key, path, budget, columns, title) => {
+  const { Box, Text } = el;
+  const t = style.theme;
+  const added = rows.filter((r) => r.mark === "+").length;
+  const removed = rows.filter((r) => r.mark === "-").length;
+  const total = realLines(rows);
+  const toggle = total > DIFF_LINES ? fold?.(id, total - DIFF_LINES, `fold${key}`) : null;
+  const shown = firstLines(rows, toggle?.folded === false ? DIFF_MAX : DIFF_LINES);
+  const hidden = total - realLines(shown);
+  const marks = markColors(t);
+  const frame = style.diffStyle === "card" ? { borderStyle: "round", borderColor: t.rule, paddingX: 1 } : {};
+  const head = /* @__PURE__ */ h(Text, {
+    key: "head"
+  }, title === undefined ? null : /* @__PURE__ */ h(Text, {
+    color: t.path
+  }, style.pressPreview === true && toggle?.around ? `${title} ` : drawPieces(el, style, [{ text: title, path }, { text: " " }])), /* @__PURE__ */ h(Text, {
+    color: marks["+"],
+    dimColor: added === 0
+  }, `+${added}`), /* @__PURE__ */ h(Text, null, " "), /* @__PURE__ */ h(Text, {
+    color: marks["-"],
+    dimColor: removed === 0
+  }, `−${removed}`));
+  const press = style.pressPreview === true ? toggle?.around : undefined;
+  return /* @__PURE__ */ h(Box, {
+    key: `card${key}`,
+    flexDirection: "column",
+    flexShrink: 1,
+    ...frame
+  }, press ? press(/* @__PURE__ */ h(Text, {
+    key: "all"
+  }, head, `
+`, diffText(el, style, shown, path, columns, budget)), { inverse: false }) : [head, ...diffBody(el, style, shown, path, columns, budget)], hidden > 0 && toggle?.folded !== true ? /* @__PURE__ */ h(Text, {
+    dimColor: true
+  }, `… +${hidden} lines`) : null, toggle?.element ?? null);
+};
+var diffRow = (el, style, cards, below) => /* @__PURE__ */ h(el.Box, {
+  flexDirection: "row"
+}, /* @__PURE__ */ h(el.Text, {
+  dimColor: true
+}, below ? "     " : "  ⎿  "), /* @__PURE__ */ h(el.Box, {
+  flexDirection: "column",
+  flexShrink: 1,
+  ...style.diffStyle === "full" ? { flexGrow: 1 } : { alignItems: "flex-start" }
+}, cards));
+var editedIntoBeing = (output, rows) => {
+  const out = output;
+  const fresh = out.oldString === "" && (out.originalFile === null || out.originalFile === "") && rows.every((r) => r.mark === "+" || r.mark === "\\");
+  return fresh && typeof out.filePath === "string" ? { kind: "created", path: out.filePath, lines: rows.filter((r) => r.mark === "+").map((r) => r.text) } : undefined;
+};
+var written = (output) => {
+  if (output === null || typeof output !== "object")
+    return;
+  const out = output;
+  return out.type === "create" && typeof out.filePath === "string" && typeof out.content === "string" ? { kind: "created", path: out.filePath, lines: lines(out.content) } : undefined;
+};
+var renderDiffCard = (el, style, output, fold, id, columns) => {
+  const budget = { left: DIFF_EXTRA };
+  const write = written(output);
+  if (write)
+    return diffRow(el, style, [wholeFileCard(el, style, write, fold, id, "", budget, columns, false)], false);
+  const rows = diffLines(output);
+  if (rows === undefined)
+    return;
+  const made = editedIntoBeing(output, rows);
+  const path = output.filePath;
+  return diffRow(el, style, [made ? wholeFileCard(el, style, made, fold, id, "", budget, columns) : diffBox(el, style, rows, fold, id, "", typeof path === "string" ? path : undefined, budget, columns)], false);
+};
+var PREVIEW_LINES = 10;
 var lineCount = (n) => n === 0 ? "empty" : `${n} ${n === 1 ? "line" : "lines"}`;
 var BAND_SHARE = 0.12;
 var BAND_FLOOR = 0.06;
@@ -6204,7 +6647,154 @@ var previewBand = (theme, background) => {
     share = stepped(share, -0.01);
   return tint(base, text, share);
 };
+var PREVIEW_ROW = 4;
+var PLAIN_LINE = 7;
+var previewRows = (pieces, text, room, budget) => {
+  const rich = visualRows(pieces, room);
+  if (spend(budget, Math.max(0, rich.reduce((n, part) => n + PREVIEW_ROW + partCost(part), 0) - PLAIN_LINE)))
+    return rich;
+  return [tabbed(plainParts(text)[0])];
+};
+var previewText = (el, style, path, shown, key, band, columns, budget) => {
+  const gutter = String(shown.length).length;
+  const room = columns === undefined ? undefined : columns - 5 - gutter - 2;
+  return filePieces(style, path, shown).flatMap((pieces, i) => previewRows(pieces, shown[i], room, budget).flatMap((part, k) => [
+    ...i || k ? [`
+`] : [],
+    ...numberedLine(el, style, k ? " ".repeat(gutter + 2) : `${String(i + 1).padStart(gutter)}  `, part, `${key}.${i}.${k}`, band)
+  ]));
+};
+var wholeHead = (el, style, file, band) => /* @__PURE__ */ h(el.Text, {
+  key: "head"
+}, band ? /* @__PURE__ */ h(el.Text, {
+  ...onBand(style.theme.codeText, band)
+}, "Created ") : file.kind === "created" ? "Created " : "Deleted ", /* @__PURE__ */ h(el.Text, {
+  color: style.theme.path,
+  ...lift(style.theme.path, band)
+}, shortPath(style, file.path)), /* @__PURE__ */ h(el.Text, {
+  dimColor: true,
+  ...muted(style, band)
+}, ` (${lineCount(file.lines.length)})`));
+var wholeRows = (el, style, file, shown, { marked, press, band, columns, budget }) => {
+  const lines = file.lines.slice(0, shown);
+  if (lines.length === 0)
+    return null;
+  if (!marked)
+    return /* @__PURE__ */ h(el.Text, {
+      key: "rows"
+    }, previewText(el, style, file.path, lines, "rows", band, columns, budget));
+  const diff = lines.map((text, i) => ({ mark: file.kind === "created" ? "+" : "-", num: i + 1, text, hunk: 0 }));
+  return press ? diffText(el, style, diff, file.path, columns, budget) : /* @__PURE__ */ h(el.Box, {
+    key: "rows",
+    flexDirection: "column"
+  }, diffBody(el, style, diff, file.path, columns, budget));
+};
+var wholeToggle = (fold, file, head, id, key) => {
+  const n = file.lines.length;
+  if (file.kind === "created")
+    return n > PREVIEW_LINES ? fold(id, n - PREVIEW_LINES, `fold${key}`) : null;
+  return n > 0 ? fold(id, n, `fold${key}`, { label: `show ${lineCount(n)}`, face: () => head }) : null;
+};
+var wholeBody = (el, style, file, head, rows, toggle, band) => {
+  const press = style.pressPreview === true ? toggle?.around : undefined;
+  const hover = { inverse: false, ...band ? { backgroundColor: band } : {} };
+  if (press && file.kind === "created")
+    return press(/* @__PURE__ */ h(el.Text, {
+      key: "all"
+    }, wholeHead(el, style, file, band), rows ? [`
+`, rows] : null), hover);
+  return [toggle?.faced ? toggle.element : head, rows && press ? press(rows, hover) : rows];
+};
+var wholeFileCard = (el, style, file, fold, id, key, budget, columns, marked = true) => {
+  const n = file.lines.length;
+  const created = file.kind === "created";
+  const head = wholeHead(el, style, file);
+  const toggle = wholeToggle(fold, file, head, id, key);
+  const shown = Math.min(n, toggle?.folded === false ? DIFF_MAX : created ? PREVIEW_LINES : 0);
+  const press = style.pressPreview === true && toggle?.around !== undefined;
+  const band = press && !marked ? previewBand(style.theme, style.background) : undefined;
+  const rows = wholeRows(el, style, file, shown, { marked, press, band, columns, budget });
+  const rest = n > shown && (toggle ? !toggle.folded : created);
+  return /* @__PURE__ */ h(el.Box, {
+    key: `file${key}`,
+    flexDirection: "column"
+  }, wholeBody(el, style, file, head, rows, toggle, band), rest ? /* @__PURE__ */ h(el.Text, {
+    key: "rest",
+    dimColor: true
+  }, `… +${n - shown} lines`) : null, toggle && !toggle.faced ? toggle.element : null);
+};
 var TREE_MOVERS = new Set(["checkout", "switch", "stash", "pull", "merge", "rebase", "reset", "restore", "clean", "cherry-pick", "revert"]);
+var shellLabel = (call, style) => {
+  const command = field(call.input, "command") ?? "";
+  const plain = call.tool === "Bash" ? describeShell(command, style) : undefined;
+  if (plain)
+    return plain;
+  const description = field(call.input, "description");
+  if (description === undefined)
+    return `Ran ${shortenPaths(command.split(`
+`)[0], style)}`;
+  const programs = call.tool === "Bash" ? programsOf(command) : [];
+  return programs.length ? `${description} · ${programs.join(", ")}` : description;
+};
+var callPieces = (call, style) => {
+  if (call.tool === "Bash" || call.tool === "PowerShell")
+    return [{ text: shellLabel(call, style) }];
+  if (call.tool === "Grep") {
+    const pattern = field(call.input, "pattern");
+    const path = field(call.input, "path");
+    if (pattern !== undefined)
+      return path === undefined ? [{ text: `Searched . for "${pattern}"` }] : [{ text: "Searched " }, { text: shortTarget(style, path), path }, { text: ` for "${pattern}"` }];
+  }
+  const verb = call.tool === "Skill" ? "Loaded skill" : VERBS2[call.tool] ?? call.tool.replace(/^mcp__([^_]+)__/, "$1 ");
+  const target = field(call.input, ...TARGET_FIELDS);
+  const args = call.tool === "Skill" ? field(call.input, "args") : undefined;
+  if (target === undefined)
+    return [{ text: verb }];
+  const path = toolPath(call.tool, PATH_FIELDS.some((k) => field(call.input, k) === target) ? target : undefined);
+  return [{ text: `${verb} ` }, { text: shortTarget(style, target), path }, ...args ? [{ text: ` ${args}` }] : []];
+};
+var quietToolRow = (el, style, row, columns) => {
+  const t = style.theme;
+  const dot = statusColor(t, row);
+  const pieces = callPieces(row, style);
+  const label = `${pieceText(pieces)}${row.isInterrupted ? " interrupted" : row.isErrored ? " failed" : ""}`;
+  return toolLayout(el, style, columns, label, dot, row.isRunning, /* @__PURE__ */ h(el.Text, {
+    wrap: "truncate-end",
+    dimColor: toolDim(style)
+  }, drawPieces(el, style, pieces), row.isInterrupted ? /* @__PURE__ */ h(el.Text, {
+    dimColor: true
+  }, " interrupted") : row.isErrored ? /* @__PURE__ */ h(el.Text, {
+    color: t.codeFlag
+  }, " failed") : null));
+};
+var renderToolRow = (el, style, row, columns = DEFAULT_COLUMNS) => {
+  if (style.toolOutput !== "full")
+    return quietToolRow(el, style, row, columns);
+  const { Text } = el;
+  const t = style.theme;
+  const isShell = row.tool === "Bash" || row.tool === "PowerShell";
+  const verb = VERBS2[row.tool] ?? row.tool.replace(/^mcp__([^_]+)__/, "$1 ");
+  const found = isShell ? { target: field(row.input, "command")?.split(`
+`)[0] } : targetOf(style, row.input, TARGET_FIELDS);
+  const target = found.target;
+  const dot = statusColor(t, row);
+  const isPath = target !== undefined && (found.path !== undefined || /^(~|\.{0,2}\/|[A-Za-z]:\\)/.test(target));
+  const label = `${verb}${target === undefined ? "" : ` ${target}`}${row.isInterrupted ? " interrupted" : row.isErrored ? " failed" : ""}`;
+  return toolLayout(el, style, columns, label, dot, row.isRunning, /* @__PURE__ */ h(Text, {
+    wrap: "truncate-end",
+    dimColor: toolDim(style)
+  }, /* @__PURE__ */ h(Text, {
+    bold: !toolDim(style),
+    dimColor: toolDim(style)
+  }, verb), target === undefined ? null : /* @__PURE__ */ h(Text, null, " "), target === undefined ? null : isShell ? codeLine(el, style, target, "bash", "cmd") : /* @__PURE__ */ h(Text, {
+    color: isPath ? t.path : t.inlineCode,
+    dimColor: toolDim(style)
+  }, drawPieces(el, style, [{ text: target, path: toolPath(row.tool, found.path) }])), row.isInterrupted ? /* @__PURE__ */ h(Text, {
+    dimColor: true
+  }, " interrupted") : row.isErrored ? /* @__PURE__ */ h(Text, {
+    color: t.codeFlag
+  }, " failed") : null));
+};
 var READ_TOOLS = new Set(["Read", "Grep", "Glob", "LS", "NotebookRead", "WebFetch", "WebSearch", "Skill"]);
 var READ_COMMANDS = new Set([
   "awk",
@@ -6243,15 +6833,264 @@ var READ_COMMANDS = new Set([
   "wc",
   "which"
 ]);
+var READ_SUBCOMMANDS = {
+  git: /^(log|show|diff|status|blame|grep|ls-files|rev-parse|branch --show-current)\b/,
+  gh: /^((pr|issue|run|release) (view|list|diff|checks)|search)\b/
+};
+var flagValue = (args, i, flag) => {
+  const arg = args[i];
+  return arg === flag ? args[i + 1] ?? "" : arg.slice(flag.length).replace(/^=/, "");
+};
+var ghApiReadsOnly = (rest) => !rest.some((a, i) => {
+  if (/^(-[fF]|--field|--raw-field|--input)/.test(a))
+    return true;
+  if (!/^(-X|--method)/.test(a))
+    return false;
+  return !/^GET$/i.test(flagValue(rest, i, a.startsWith("--") ? "--method" : "-X"));
+});
+var HEREDOC = /<<(?!<)-?\s*(['"]?)([A-Za-z_][\w-]*)\1/g;
+var dropHeredocBodies = (command) => {
+  const lines = command.split(`
+`);
+  const out = [];
+  for (let i = 0;i < lines.length; i++) {
+    const line = lines[i];
+    out.push(line);
+    for (const [, , end] of line.matchAll(HEREDOC)) {
+      while (i + 1 < lines.length && lines[i + 1].trim() !== end)
+        i++;
+      i++;
+    }
+  }
+  return out.join(`
+`);
+};
+var parseShell = (source) => {
+  const command = dropHeredocBodies(source);
+  const segments = [{ words: [], piped: false }];
+  let word = "";
+  let quote = "";
+  let started = false;
+  let redirects = false;
+  const current = () => segments[segments.length - 1];
+  const endWord = () => {
+    if (started)
+      current().words.push(word);
+    word = "";
+    started = false;
+  };
+  const endSegment = (piped) => {
+    endWord();
+    if (current().words.length)
+      segments.push({ words: [], piped });
+    else
+      current().piped = piped;
+  };
+  for (let i = 0;i < command.length; i++) {
+    const ch = command[i];
+    if (quote) {
+      if (ch === quote)
+        quote = "";
+      else if (ch === "\\" && quote === '"' && /[$`"\\\n]/.test(command[i + 1] ?? ""))
+        word += command[++i];
+      else
+        word += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      started = true;
+    } else if (ch === "\\" && command[i + 1] === `
+`) {
+      i++;
+    } else if (ch === "\\" && i + 1 < command.length) {
+      word += command[++i];
+      started = true;
+    } else if (ch === `
+` || ch === ";") {
+      endSegment(false);
+    } else if (ch === "&" && command[i + 1] === "&") {
+      i++;
+      endSegment(false);
+    } else if (ch === "&" && command[i + 1] !== ">" && command[i - 1] !== "|" && command[i - 1] !== ">") {
+      endSegment(false);
+    } else if (ch === "|") {
+      const or = command[i + 1] === "|";
+      if (or)
+        i++;
+      endSegment(!or);
+    } else if (ch === ">" || ch === "<") {
+      const harmless = ch === ">" && /^(&\d|\s*\/dev\/null)/.exec(command.slice(i + 1));
+      if (harmless)
+        i += harmless[0].length;
+      else
+        redirects = true;
+      if (/^(\d|&)$/.test(word)) {
+        word = "";
+        started = false;
+      }
+      endWord();
+    } else if (/\s/.test(ch)) {
+      endWord();
+    } else {
+      word += ch;
+      started = true;
+    }
+  }
+  endWord();
+  return { segments: segments.filter((s) => s.words.length), redirects };
+};
+var isAssignment = (word) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(word);
 var LEADING_KEYWORDS = new Set(["do", "then", "else", "elif", "if", "while", "until", "!", "{", "(", "time"]);
 var HEADER_KEYWORDS = new Set(["for", "select", "done", "fi", "esac", "}", ")"]);
+var commandWords = (words) => {
+  let i = 0;
+  while (i < words.length && (isAssignment(words[i]) || LEADING_KEYWORDS.has(words[i])))
+    i++;
+  return HEADER_KEYWORDS.has(words[i] ?? "") ? [] : words.slice(i);
+};
+var readsOnly = ({ words }) => {
+  const [name, ...rest] = commandWords(words);
+  if (name === undefined)
+    return true;
+  const args = rest.join(" ");
+  if (name === "gh" && rest[0] === "api")
+    return ghApiReadsOnly(rest.slice(1));
+  if (Object.hasOwn(READ_SUBCOMMANDS, name))
+    return READ_SUBCOMMANDS[name].test(args) && !(name === "git" && rest.some((a) => /^--output\b/.test(a)));
+  if (!READ_COMMANDS.has(name))
+    return false;
+  if (name === "sed") {
+    const [script, ...files] = rest.filter((a) => a !== "-n");
+    return script !== undefined && /^\d+(,\d+)?p$/.test(script) && files.every((f) => !f.startsWith("-"));
+  }
+  if (name === "find")
+    return !rest.some((a) => /^-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/.test(a));
+  if (name === "awk")
+    return !rest.some((a) => /^(-f|--file|-i|--include|-E|--exec|-l|--load)/.test(a)) && !/system\s*\(|getline|@(include|load)|[|>]/.test(args);
+  if (name === "sort")
+    return !rest.some((a) => /^(-[A-Za-z]*o|--output)/.test(a));
+  if (name === "uniq")
+    return operandsOf(name, rest).length < 2;
+  if (name === "tree")
+    return !rest.some((a) => /^(-o|--output)/.test(a));
+  if (name === "rg")
+    return !rest.some((a) => /^--pre/.test(a));
+  if (name === "pdftotext")
+    return rest.at(-1) === "-";
+  return true;
+};
+var isReadOnlyCall = (tool, input) => {
+  if (READ_TOOLS.has(tool))
+    return true;
+  if (tool !== "Bash" && tool !== "PowerShell")
+    return false;
+  const command = field(input, "command");
+  if (command === undefined)
+    return false;
+  if (/\$\(|`|<<|\btee\b/.test(command))
+    return false;
+  const shell = parseShell(command);
+  return !shell.redirects && shell.segments.every(readsOnly);
+};
 var TRIVIAL_PROGRAMS = new Set(["cd", "echo", "export", "printf", "pwd", "set", "test", "true"]);
+var programsOf = (command) => {
+  const names = [];
+  for (const part of parseShell(command).segments) {
+    const name = commandWords(part.words)[0]?.split("/").pop();
+    if (name && !TRIVIAL_PROGRAMS.has(name) && !names.includes(name))
+      names.push(name);
+  }
+  return names.length > 3 ? [...names.slice(0, 3), "…"] : names;
+};
+var shortenPaths = (text, places) => {
+  const prefix = (path) => new RegExp(`(?<![\\w.~:/-])${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/`, "g");
+  let out = text;
+  if (places.cwd)
+    out = out.replace(prefix(places.cwd), "");
+  if (places.home)
+    out = out.replace(prefix(places.home), "~/");
+  return out.replace(/(?<![\w.~:/-])\/[^\s'"`;|&<>()]+/g, compactPath);
+};
 var VALUE_FLAGS = {
   grep: new Set(["-A", "-B", "-C", "-m", "-e", "-f", "--max-count", "--include", "--exclude", "--exclude-dir"]),
   rg: new Set(["-A", "-B", "-C", "-m", "-e", "-f", "-g", "-t", "--type", "--glob", "--max-count", "--max-depth"]),
   tree: new Set(["-L", "-P", "-I"]),
   uniq: new Set(["-f", "-s", "-w"])
 };
+var operandsOf = (name, args) => {
+  const valued = VALUE_FLAGS[name];
+  const out = [];
+  for (let i = 0;i < args.length; i++) {
+    const a = args[i];
+    if (valued?.has(a))
+      i++;
+    else if (!a.startsWith("-"))
+      out.push(a);
+  }
+  return out;
+};
+var describeCommand = (name, args, places) => {
+  const files = (list) => list.map((f) => shortTarget(places, f)).join(", ");
+  const ops = operandsOf(name, args);
+  if (TRIVIAL_PROGRAMS.has(name))
+    return "";
+  if (name === "sed") {
+    const range = args.find((a) => /^\d+(,\d+)?p$/.test(a));
+    const targets = ops.filter((a) => a !== range);
+    if (!range || !targets.length)
+      return;
+    const [from, to] = range.slice(0, -1).split(",");
+    return `Read ${files(targets)} lines ${from}${to ? `–${to}` : ""}`;
+  }
+  if (name === "cat" || name === "less" || name === "nl")
+    return ops.length ? `Read ${files(ops)}` : undefined;
+  if (name === "pdftotext")
+    return ops.length ? `Read ${files(ops.slice(0, 1))}` : undefined;
+  if (name === "head" || name === "tail") {
+    const targets = ops.filter((a) => !/^\d+$/.test(a));
+    return targets.length ? `Read ${name === "head" ? "start" : "end"} of ${files(targets)}` : undefined;
+  }
+  if (name === "grep" || name === "rg") {
+    const e = args.indexOf("-e");
+    const pattern = e >= 0 ? args[e + 1] : ops[0];
+    const paths = e >= 0 ? ops : ops.slice(1);
+    return pattern === undefined ? undefined : `Searched ${paths.length ? files(paths) : "."} for "${pattern}"`;
+  }
+  if (name === "ls" || name === "tree")
+    return `Listed ${ops.length ? files(ops) : "."}`;
+  if (name === "find")
+    return `Listed ${args[0] && !args[0].startsWith("-") ? files([args[0]]) : "."}`;
+  if (name === "wc")
+    return ops.length ? `Counted ${files(ops)}` : undefined;
+  return;
+};
+var describeShell = (command, places = { cwd: "", home: "" }) => {
+  if (!isReadOnlyCall("Bash", { command }))
+    return;
+  const vars = new Map;
+  const expand = (w) => w.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (m, v) => vars.get(v) ?? m);
+  const parts = [];
+  for (const segment of parseShell(command).segments) {
+    const words = commandWords(segment.words);
+    if (!words.length) {
+      for (const w of segment.words.filter(isAssignment))
+        vars.set(w.slice(0, w.indexOf("=")), expand(w.slice(w.indexOf("=") + 1)));
+      continue;
+    }
+    if (segment.piped)
+      continue;
+    const [name, ...args] = words.map(expand);
+    if (args.some((a) => /\$\{?[A-Za-z_]/.test(a)))
+      return;
+    const text = describeCommand(name, args, places);
+    if (text === undefined)
+      return;
+    if (text)
+      parts.push(text);
+  }
+  return parts.length ? parts.join(" · ") : undefined;
+};
+var lines = (value) => typeof value === "string" && value !== "" ? value.replace(CONTROL, "").replace(/\n$/, "").split(`
+`) : [];
 var BOX_INDENT = 2;
 var SHELL_FRAME = BOX_INDENT + 4;
 var PASTE = /<pasted_content id="([^"]*)">\n?([\s\S]*?)\n?<\/pasted_content id="\1">/g;
@@ -6841,13 +7680,13 @@ var IGNORED2 = /^(accTitle|accDescr|title)\b/i;
 var FLIP = { "╮": "╯", "╯": "╮", "╰": "╭", "╭": "╰" };
 var STEP = 3;
 var optionsOf = (text) => Object.fromEntries([...text.matchAll(/(\w+):\s*("([^"]*)"|[^\s"]+)/g)].map((m) => [m[1].toLowerCase(), m[3] ?? m[2]]));
-var markOf2 = (type) => {
+var markOf3 = (type) => {
   const mark = (type ?? "normal").toLowerCase();
   return mark === "normal" || mark === "highlight" || mark === "reverse" ? mark : null;
 };
 var commit = (g, rest, label) => {
   const o = optionsOf(rest);
-  const mark = markOf2(o.type);
+  const mark = markOf3(o.type);
   if (!mark || o.id && g.ids.has(o.id))
     return false;
   if (o.id)
@@ -6859,7 +7698,7 @@ var merge = (g, rest) => {
   const [, name = "", more = ""] = /^("[^"]*"|\S+)\s*(.*)$/.exec(rest) ?? [];
   const from = g.names.indexOf(unquote2(name));
   const o = optionsOf(more);
-  const mark = markOf2(o.type);
+  const mark = markOf3(o.type);
   if (from < 0 || from === g.current || !mark || o.id && g.ids.has(o.id))
     return false;
   if (o.id)
@@ -11450,11 +12289,400 @@ function renderUserLines(text, style, columns, time) {
   const tree = renderUserPrompt(EL, style, text, safeCols, time);
   return renderNode(tree, safeCols);
 }
+function renderDiffLines(output, style, columns, id = "diff") {
+  const safeCols = Math.max(24, columns);
+  const tree = renderDiffCard(EL, style, output, () => null, id, safeCols);
+  if (!tree)
+    return null;
+  return renderNode(tree, safeCols);
+}
+function renderToolRowLines(row, style, columns) {
+  const safeCols = Math.max(24, columns);
+  const tree = renderToolRow(EL, style, {
+    tool: row.tool,
+    input: row.input,
+    isRunning: Boolean(row.isRunning),
+    isErrored: Boolean(row.isErrored),
+    isInterrupted: Boolean(row.isInterrupted)
+  }, safeCols);
+  return renderNode(tree, safeCols);
+}
+
+// src/setup-modal.ts
+import { Key, matchesKey, visibleWidth as visibleWidth2 } from "@earendil-works/pi-tui";
+
+// src/core/help.ts
+var HINT = [
+  "Replies in this session are drawn by the prismantis mod, which runs inside Claude Code and is not a command or tool to call: when the user asks to show something with prismantis, write it as markdown in the reply.",
+  "Markdown tables, GitHub alerts (> [!WARNING], > [!NOTE]), fenced code with a language tag, and ```mermaid blocks render as colored terminal graphics:",
+  'flowcharts, sequence diagrams, xychart-beta bar or line charts (name each series for the legend: line "east" [..]), pie charts, gantt schedules, quadrantChart grids, mindmap trees, journey mood lines, kanban boards and gitGraph histories.',
+  "When a reply carries a numeric series or a flow that is easier to see than read, add a small diagram or chart with short labels, not a second picture of what a figure already shows.",
+  "Skip diagrams and pictures for short or simple answers.",
+  "Put any command or snippet the user may run or copy in a fenced block with a language tag, never inline code: fenced blocks get a copy button, inline code does not."
+].join(" ");
+var setupSteps = (themes) => [
+  { name: "theme", key: "theme", title: "Theme", note: "Each theme draws the same line. `random` picks a new dark one each time the mod loads.", options: themes, sample: "**Bold**, `inline code`, 250ms and ~/src/app.ts." },
+  { name: "prompts", key: "promptStyle", title: "Your prompts", note: "How what you type draws in the transcript. `bubble` puts it on the right like a chat app, under `You ⬤`, and Claude's replies in a bubble of their own. `framed` draws it the same way with no fill. The other styles keep Claude's replies as they were. `off` keeps Claude Code's own look.", options: ["bubble", "framed", "wide", "bar", "chevron", "off"], sample: "" },
+  { name: "replies", key: "replyStyle", title: "Claude's replies", note: "How Claude's replies draw in the transcript. `auto` draws them as `bubble` while your prompts are a `bubble`, so the transcript reads as a chat, and as `off` with any other prompt style. `bubble` puts each one under `⬤ Claude` in a rounded frame of Claude's orange on a fill a step off the background, `solid` fills it to the edge with no frame, `framed` keeps the frame with no fill. A reply that calls tools between its sentences draws one bubble per block of text. `off` keeps a dot before the first line.", options: ["auto", "bubble", "solid", "framed", "off"], sample: "" },
+  { name: "tables", key: "tableStyle", title: "Tables", note: "How markdown tables draw.", options: ["box", "rules", "grid", "minimal"], sample: `| Item | Qty |
+|:-----|----:|
+| Apples | 3 |
+| Pears | 5 |` },
+  { name: "code", key: "codeStyle", title: "Code blocks", note: "How code blocks draw. `plain` has no frame, so a mouse selection copies only the code. `framed` adds a rounded box, whose characters land in a mouse selection; the copy button leaves them out. `filled` adds a background, or the box in a theme with no colors to fill with. `card` adds both.", options: ["plain", "framed", "filled", "card"], sample: "```ts\nconst retries = 3\n```" },
+  { name: "output", key: "toolOutput", title: "Tool output", note: "How much of a tool call shows. `full` keeps Claude Code's own results under each row. `quiet` names a shell call by what it does and shows a failure's last real line instead of its whole output; it also shows reads, searches and listings as their row only and drops approval lines. `rows` is `quiet` that draws only the row of a call that worked, so `npm test` shows no output either. Edits keep their diff in every mode. Needs `toolRows` on.", options: ["full", "quiet", "rows"], sample: "" },
+  { name: "diffs", key: "diffStyle", title: "Diffs", note: "How an edit or a new file draws under its row. `card` frames the lines in a rounded box, `full` drops the box and tints each changed line across the width, `marks` drops the tint and colors only the `+` and `−` marks, `bar` puts a colored `▌` before each changed line. Every look highlights the code and the words that changed. Needs `toolRows` on.", options: ["card", "full", "marks", "bar"], sample: "" },
+  { name: "tools", key: "toolStyle", title: "Tool rows", note: "How tool rows sit next to Claude's sentences. Sharing sessions as screenshots? `chat` and `tree-dim` draw tool rows in dim gray, the first thing to blur when an image gets resized, so pick `tree-bold` or `classic`.", options: ["chat", "tree-dim", "tree-bold", "classic"], sample: "" },
+  { name: "headings", key: "headingStyle", title: "Headings", note: "How `#` and `##` headings draw. Terminals have one font size, so headings stand out through style and color.", options: ["banner", "bold", "underline", "uppercase"], sample: `# Release notes
+
+## Fixes
+
+Tables keep their width.` },
+  { name: "table-layout", key: "tableLayout", title: "Table layout", note: "How markdown tables fit the width. `classic` keeps today's look: columns share the width and shrink to the terminal. `auto` stretches like `classic` and stacks each row as label and value pairs when not even its longest words fit. `compact` sits every column at its longest word, so long cells wrap and the table stays narrow. `stacked` always draws label and value pairs. The desktop app lays tables to a share of the reply's width, so auto and stacked keep it there. The sample's columns cannot shrink below their longest words, so `classic` wraps the cells and `auto` and `stacked` draw cards.", options: ["classic", "auto", "compact", "stacked"], sample: `| Scroll | Checksum |
+|:-------|:---------|
+| ~/jade-palace/noodle-scrolls/scrolls/scroll-07-training-notes.md | 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 |
+| /srv/dojo/moves.md | 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae |` },
+  { name: "tasks", key: "taskStyle", title: "Tasks", note: "How `- [ ]` and `- [x]` items draw.", options: ["checks", "ticks", "box", "progress"], sample: `- [x] Parse the reply
+- [x] Draw it
+- [ ] Ship it` },
+  { name: "lists", key: "listMarker", title: "List bullets", note: "How bullet list items draw. `dash` draws `-` at every level, so a list you select with the mouse pastes as a markdown list into Slack, GitHub or a doc.", options: ["dots", "dash"], sample: `- Parse the reply
+  - Find the lists
+- Draw it` },
+  { name: "copy", key: "copyButtonStyle", title: "Copy buttons", note: "Where the copy buttons on tables, code, diagrams and replies sit. `dim` shows them as bare labels beside or above each block, dim until the pointer or the focus is on one. `inline` draws the same buttons in the accent color. `hover` puts a dim ⧉ beside each block instead and shows its buttons only while the pointer is on that ⧉, so they take no line; ctrl+x tab does not reach a hidden one, and the mobile app draws them inline. Needs `copyButtons` on.", options: ["dim", "inline", "hover"], sample: "" },
+  { name: "labels", key: "bubbleLabels", title: "Bubble labels", note: "The `You ⬤` label above your prompts and the `⬤ Claude` label above Claude's replies. `large` draws the ⬤ as Claude Code does, `small` draws the dot ●, `off` drops both labels and keeps the frames. `You` needs `promptStyle: bubble` or `framed`, `Claude` a `replyStyle` other than `off`.", options: ["large", "small", "off"], sample: "" },
+  { name: "clock", key: "clock", title: "Times", note: "Whether your prompts show when you sent them and the line that closes each turn when it finished. A time from another day gets its date.", options: ["off", "24h", "12h"], sample: "" },
+  { name: "pies", key: "pieStyle", title: "Pie charts", note: "How mermaid `pie` charts draw. `round` draws a smooth picture in kitty and Ghostty and text elsewhere, and falls back to bars in ascii mode, with more slices than the theme has distinct colors (mono always) or in a narrow terminal.", options: ["round", "bars"], sample: '```mermaid\npie title Time per reply stage\n    "Draw" : 9\n    "Paint" : 5\n    "Parse" : 3\n```' },
+  { name: "status-matrix", key: "statusMatrix", title: "Status matrix", note: "How the status cells of a table draw: the column whose cells are things like ✓, passed, failed or pending. `off` keeps tables as written. `color` draws them in theme colors, `summary` adds a count line under the table, and `group` also reorders rows by status and draws a heavy rule where the status changes.", options: ["color", "summary", "group", "off"], sample: `| Suite | Cases | Result |
+|:------|------:|:-------|
+| Unit | 412 | ✓ |
+| Propagation | 88 | failed |
+| Smoke | 24 | pending |` },
+  { name: "test-report", key: "testMatrix", title: "Test report", note: "What a table of test results reports: a status column of things like ✓ or failed next to durations like 120 ms. `off` keeps tables as written. `report` draws a line under the table with the share of the run that passed, a count of every other kind of result and the time all of it took.", options: ["report", "off"], sample: `| Check | Time | Result |
+|:------|-----:|:-------|
+| parse | 120 ms | ✓ |
+| draw | 4 s | ✓ |
+| scan | 130 ms | failed |
+| typeset | 2.6 s | pending |` },
+  { name: "bench-table", key: "benchTable", title: "Benchmarks", note: "How a table that compares benchmarks draws: a column of changes like -10% or +3%. `off` keeps tables as written. `color` draws each change in theme colors, green for an improvement and red for a regression, and `trend` also draws a sparkline of the runs under the table.", options: ["trend", "color", "off"], sample: `| Benchmark | Before | After | Change |
+|:----------|-------:|------:|:-------|
+| parse | 12.4 ms | 11.1 ms | -10% |
+| layout | 19.6 ms | 22.4 ms | +14% |
+| paint | 2.1 ms | 0.8 ms | -62% |` },
+  { name: "schema-table", key: "schemaTable", title: "Schema", note: "How a table that describes a database schema draws: a column of fields beside a column of types. `off` keeps tables as written. `types` draws each type cell in theme colors by its family: text types like varchar in the string color, numeric types like int in the number color, booleans in the emphasis color, time types like timestamp in the link color. `keys` draws the constraint cells: PK in the accent color, FK in the link color, unique and index cells in gray. `full` does both.", options: ["full", "types", "keys", "off"], sample: `| Column | Type | Key | Default |
+|:-------|:-----|:----|:--------|
+| id | uuid | PK | |
+| email | varchar(255) | UNIQUE | |
+| org_id | bigint | FK → orgs.id | |
+| created_at | timestamp | | now() |` },
+  { name: "compare-table", key: "compareTable", title: "Comparison", note: "How a table that compares options draws: a column of scores beside a column of ranks. `off` keeps tables as written. `rank` draws the rank cells in theme colors: 1 in the accent color, 2 and 3 in the link color. `pick` draws the score cell of the top score in the improvement green and bold, so it stands out in a theme where that green is also the number color. `full` does both.", options: ["full", "rank", "pick", "off"], sample: `| Option | Score | Rank |
+|:-------|------:|-----:|
+| mantis | 9.2 | 1 |
+| origami | 7.8 | 2 |
+| noodle | 6.1 | 3 |
+| tofu | 4.4 | 4 |` },
+  { name: "api-table", key: "apiTable", title: "API reference", note: "How an API reference table draws: a method column whose cells read like HTTP verbs. `off` keeps tables as written. `verbs` draws each method cell by what the verb does: reads like GET in the link color, writes like POST in the string color, DELETE in the removed color, other verbs in gray. `auth` draws the scheme cells of an auth column: Bearer, OAuth, API key and JWT in the accent color. `full` does both.", options: ["full", "verbs", "auth", "off"], sample: `| Method | Endpoint | Auth | Description |
+|:-------|:---------|:-----|:------------|
+| GET | /v1/scrolls | Bearer | List the scrolls |
+| POST | /v1/scrolls | Bearer | Add a scroll |
+| DELETE | /v1/scrolls/:id | API key | Remove a scroll |
+| GET | /v1/health | none | Liveness check |` },
+  { name: "kv-table", key: "kvTable", title: "Key-value", note: "How a table that lists configuration draws: a column of options beside columns of values, sources or defaults. `off` keeps tables as written. `sources` draws each source cell in theme colors by where it says the value comes from: env in the link color, config in the string color, default in gray. `overrides` draws the value cell in the accent color when the row's value differs from its default. `full` does both.", options: ["full", "sources", "overrides", "off"], sample: `| Option | Value | Source | Default |
+|:-------|:------|:-------|:--------|
+| retries | 5 | env | 3 |
+| format | json | config | json |
+| timeout | 30s | default | 30s |
+| token | abc123 | env | unset |` },
+  { name: "group-table", key: "groupTable", title: "Groups", note: "How a table that groups its rows draws: the first column whose cells repeat in runs, like a column of services or teams. `off` keeps tables as written. `merge` labels the group once in the accent color and blanks the repeats under it, `count` also adds the group size to the label, and `full` also draws a heavy rule where one group ends and the next begins.", options: ["full", "count", "merge", "off"], sample: `| Service | Region | Requests | p99 |
+|:--------|:-------|---------:|----:|
+| api | us-east | 1.2M | 84 ms |
+| api | us-west | 900k | 91 ms |
+| worker | us-east | 2.4M | 120 ms |
+| worker | us-west | 1.8M | 132 ms |
+| cron | us-east | 96k | 40 ms |` },
+  { name: "desktop", key: "desktopColors", title: "Desktop app colors", note: "Whether the Claude Code desktop app (Code tab) takes the theme too: its background, text, borders and accent. `match` paints it in the theme you picked, in light mode for a light theme, and needs Claude Code 2.1.324 or later. `off` leaves the app as it is, and going back to it restores the app's own look. The terminal and VS Code keep their colors either way.", options: ["match", "off"], sample: "**Bold**, `inline code` and a [link](https://example.com)." }
+];
+var ESSENTIAL_STEPS = 6;
+var SETUP_ESSENTIALS_DONE = `Essentials set. \`/prismantis setup more\` walks ${setupSteps([]).length - ESSENTIAL_STEPS} more styles, from diffs and headings to tables of test results, and \`/config\` has every option.`;
+var THEME_PREVIEW = [
+  "#### Release notes",
+  "",
+  "**Bold**, `inline code`, 250ms and ~/src/app.ts.",
+  "",
+  "| Service | Status | p95 |",
+  "|:--|:--|--:|",
+  "| api | healthy | 120ms |",
+  "| billing | degraded | 840ms |",
+  "",
+  "```ts",
+  "const total = items.reduce((sum, item) => sum + item.qty, 0)",
+  "```"
+].join(`
+`);
+
+// src/setup-modal.ts
+var SETUP_EDIT = {
+  filePath: "src/config.ts",
+  structuredPatch: [
+    {
+      oldStart: 12,
+      newStart: 12,
+      lines: [
+        " export const config = {",
+        "-  retries: 3,",
+        "-  timeout: 5000,",
+        "+  retries: 5,",
+        "+  timeout: 10_000,",
+        "   verbose: false,",
+        " }"
+      ]
+    }
+  ]
+};
+var SETUP_REPLY = "The failing test passes now: `retries` was read before the config loaded.";
+var THEME_PREVIEW2 = `> [!TIP]
+> Colors follow your theme or Noctalia's live palette.
+
+**Bold**, \`inline code\`, 250ms and ~/src/app.ts.
+
+| Item | Qty | Status |
+| :--- | ---: | :--- |
+| Apples | 3 | ✓ |
+| Pears | 5 | failed |`;
+var CORE_KEYS = new Set([
+  "theme",
+  "promptStyle",
+  "replyStyle",
+  "bubbleLabels",
+  "headingStyle",
+  "tableStyle",
+  "codeStyle",
+  "diffStyle",
+  "taskStyle",
+  "listMarker",
+  "clock",
+  "pieStyle"
+]);
+function getSteps() {
+  const all = setupSteps(ALL_THEMES);
+  return all.filter((s) => CORE_KEYS.has(s.key)).map((s) => ({
+    ...s,
+    title: s.title.replace(/Claude's/g, "Pi's"),
+    note: s.note.replace(/Claude Code's/g, "Pi's").replace(/Claude's/g, "Pi's").replace(/Claude/g, "Pi")
+  }));
+}
+function padRightVisible(line, target) {
+  const w = visibleWidth2(line);
+  if (w >= target)
+    return line;
+  return line + " ".repeat(target - w);
+}
+function wrapPlain(text, maxW) {
+  if (maxW <= 4)
+    return [text];
+  const words = text.split(/\s+/);
+  const lines = [];
+  let cur = "";
+  for (const w of words) {
+    if (!cur) {
+      cur = w;
+    } else if (cur.length + 1 + w.length <= maxW) {
+      cur += " " + w;
+    } else {
+      lines.push(cur);
+      cur = w;
+    }
+  }
+  if (cur)
+    lines.push(cur);
+  return lines;
+}
+function renderPreviewLines(step, value, config, cwd, previewCols) {
+  const previewConfig = {
+    ...config,
+    [step.key]: value
+  };
+  const { style } = buildStyle(previewConfig, cwd);
+  const cols = Math.max(28, previewCols);
+  if (step.key === "theme") {
+    return renderAssistantLines(THEME_PREVIEW2, style, cols);
+  }
+  if (step.key === "promptStyle") {
+    if (value === "off") {
+      return [`\x1B[2m> fix the failing test\x1B[0m`];
+    }
+    const previewStyle = { ...style, bubbleLabels: value === "bubble" || value === "framed" ? "large" : style.bubbleLabels };
+    return renderUserLines("fix the failing test", previewStyle, cols);
+  }
+  if (step.key === "replyStyle") {
+    return renderAssistantLines(SETUP_REPLY, style, cols);
+  }
+  if (step.key === "bubbleLabels") {
+    const pStyle = { ...style, promptStyle: "framed", replyStyle: "framed", bubbleLabels: value };
+    return [
+      ...renderUserLines("fix the failing test", pStyle, cols),
+      "",
+      ...renderAssistantLines(SETUP_REPLY, pStyle, cols)
+    ];
+  }
+  if (step.key === "diffStyle") {
+    const row = renderToolRowLines({ tool: "Edit", input: { file_path: "src/config.ts" } }, style, cols);
+    const diff = renderDiffLines(SETUP_EDIT, style, cols) ?? [];
+    return [...row, ...diff];
+  }
+  if (step.key === "clock") {
+    const time = value === "24h" ? "14:32" : value === "12h" ? "2:32 PM" : undefined;
+    return renderUserLines("fix the failing test", style, cols, time);
+  }
+  if (step.sample) {
+    return renderAssistantLines(step.sample, style, cols);
+  }
+  return renderAssistantLines(`Preview for **${step.key}**: \`${value}\``, style, cols);
+}
+async function openSetupModal(ctx, config, cwd, onApply, initialStepArg) {
+  const steps = getSteps();
+  if (steps.length === 0)
+    return;
+  let stepIdx = 0;
+  if (initialStepArg) {
+    const q = initialStepArg.toLowerCase();
+    const found = steps.findIndex((s) => s.name.toLowerCase() === q || s.key.toLowerCase() === q || s.title.toLowerCase().includes(q));
+    if (found >= 0)
+      stepIdx = found;
+  }
+  let optionIdx = Math.max(0, steps[stepIdx].options.indexOf(String(config[steps[stepIdx].key])));
+  await ctx.ui.custom((tui, _piTheme, _kb, done) => {
+    const selectStep = (nextIdx) => {
+      stepIdx = (nextIdx % steps.length + steps.length) % steps.length;
+      const curVal = String(config[steps[stepIdx].key]);
+      const idx = steps[stepIdx].options.indexOf(curVal);
+      optionIdx = idx >= 0 ? idx : 0;
+    };
+    return {
+      handleInput(data) {
+        const step = steps[stepIdx];
+        const count = step.options.length;
+        if (matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c")) || data === "q") {
+          done();
+          return;
+        }
+        if (matchesKey(data, Key.up) || data === "k") {
+          optionIdx = (optionIdx - 1 + count) % count;
+          tui.requestRender();
+          return;
+        }
+        if (matchesKey(data, Key.down) || data === "j") {
+          optionIdx = (optionIdx + 1) % count;
+          tui.requestRender();
+          return;
+        }
+        if (matchesKey(data, Key.right) || matchesKey(data, Key.tab) || data === "l") {
+          selectStep(stepIdx + 1);
+          tui.requestRender();
+          return;
+        }
+        if (matchesKey(data, Key.left) || matchesKey(data, Key.shift("tab")) || data === "h") {
+          selectStep(stepIdx - 1);
+          tui.requestRender();
+          return;
+        }
+        if (matchesKey(data, Key.enter) || data === " ") {
+          const chosen = step.options[optionIdx];
+          config[step.key] = chosen;
+          saveConfig(config);
+          onApply(config);
+          if (stepIdx < steps.length - 1) {
+            selectStep(stepIdx + 1);
+            tui.requestRender();
+          } else {
+            done();
+          }
+        }
+      },
+      render(width) {
+        const step = steps[stepIdx];
+        const currentSaved = String(config[step.key]);
+        const focusedVal = step.options[optionIdx] ?? step.options[0];
+        const { style } = buildStyle(config, cwd);
+        const accent = style.theme.accent || "cyan";
+        const muted = style.theme.quote || style.theme.codeComment || "gray";
+        const border = style.theme.rule || accent;
+        const fg = style.theme.strong || "";
+        const accentEsc = fgCode(accent);
+        const accentBg = bgCode(accent);
+        const mutedEsc = fgCode(muted);
+        const borderEsc = fgCode(border);
+        const fgEsc = fgCode(fg);
+        const innerW = Math.max(46, width - 4);
+        const out = [];
+        const boxLine = (content) => `${borderEsc}│\x1B[0m ${padRightVisible(content, innerW)} ${borderEsc}│\x1B[0m`;
+        out.push(`${borderEsc}╭${"─".repeat(innerW + 2)}╮\x1B[0m`);
+        const title = `Setup ${stepIdx + 1}/${steps.length}: ${step.title}`;
+        out.push(boxLine(`${accentEsc}\x1B[1m${title}\x1B[0m`));
+        out.push(boxLine(`${accentEsc}${"─".repeat(Math.min(innerW, title.length))}\x1B[0m`));
+        out.push(boxLine(""));
+        const noteLines = wrapPlain(step.note.replace(/`/g, ""), innerW);
+        for (const nl of noteLines) {
+          out.push(boxLine(`${fgEsc}${nl}\x1B[0m`));
+        }
+        out.push(boxLine(""));
+        out.push(boxLine(`${mutedEsc}↑↓ moves, Enter saves & next step, ←→/Tab switches step, Esc closes.\x1B[0m`));
+        out.push(boxLine(""));
+        const maxLabelLen = Math.max(...step.options.map((o) => (o === currentSaved ? `[ ${o} (now) ]` : `[ ${o} ]`).length));
+        const leftW = Math.min(Math.max(18, maxLabelLen + 2), Math.floor(innerW * 0.36));
+        const gapW = 3;
+        const rightW = Math.max(24, innerW - leftW - gapW);
+        const maxVisibleOpts = 14;
+        let startOpt = 0;
+        if (step.options.length > maxVisibleOpts) {
+          startOpt = Math.max(0, Math.min(optionIdx - Math.floor(maxVisibleOpts / 2), step.options.length - maxVisibleOpts));
+        }
+        const visibleOpts = step.options.slice(startOpt, startOpt + maxVisibleOpts);
+        const leftLines = visibleOpts.map((opt, idx) => {
+          const absIdx = startOpt + idx;
+          const label = opt === currentSaved ? `[ ${opt} (now) ]` : `[ ${opt} ]`;
+          if (absIdx === optionIdx) {
+            return accentBg ? `${accentBg}\x1B[1;97m${label}\x1B[0m` : `\x1B[7;1m${label}\x1B[0m`;
+          }
+          return `${fgEsc}${label}\x1B[0m`;
+        });
+        if (step.options.length > maxVisibleOpts) {
+          leftLines.push(`${mutedEsc}(${optionIdx + 1}/${step.options.length})\x1B[0m`);
+        }
+        const previewHeader = `${accentEsc}\x1B[1m${optionIdx + 1}. ${focusedVal}\x1B[0m`;
+        const previewBody = renderPreviewLines(step, focusedVal, config, cwd, rightW);
+        const rightLines = [previewHeader, "", ...previewBody];
+        const bodyRows = Math.max(leftLines.length, rightLines.length, 6);
+        for (let r = 0;r < bodyRows; r++) {
+          const l = padRightVisible(leftLines[r] ?? "", leftW);
+          const rr = rightLines[r] ?? "";
+          out.push(boxLine(`${l}${" ".repeat(gapW)}${rr}`));
+        }
+        out.push(boxLine(""));
+        out.push(`${borderEsc}╰${"─".repeat(innerW + 2)}╯\x1B[0m`);
+        return out;
+      },
+      invalidate() {}
+    };
+  }, {
+    overlay: true,
+    overlayOptions: {
+      width: "92%",
+      maxHeight: "90%",
+      anchor: "center"
+    }
+  });
+}
 
 // src/extension.ts
 var SENTINEL_PREFIX = "\x00PRISMANTIS:";
 var SENTINEL_SUFFIX = "\x00";
 var ORIG_RENDER_SYM = Symbol.for("pi.prismantis.origMarkdownRender");
+var STYLE_VERSION_SYM = Symbol.for("pi.prismantis.styleVersion");
+function getStyleVersion() {
+  return Number(globalThis[STYLE_VERSION_SYM] ?? 0);
+}
+function bumpStyleVersion() {
+  globalThis[STYLE_VERSION_SYM] = getStyleVersion() + 1;
+}
 var renderedCache = new Map;
 var nextTokenId = 1;
 function storeRendered(lines) {
@@ -11474,7 +12702,8 @@ function installMarkdownPatch() {
   const origRender = proto.render;
   proto[ORIG_RENDER_SYM] = origRender;
   proto.render = function patchedRender(width) {
-    if (this.cachedLines && this.cachedText === this.text && this.cachedWidth === width) {
+    const sv = getStyleVersion();
+    if (this.cachedLines && this.cachedText === this.text && this.cachedWidth === width && this.__prismantisStyleVersion === sv) {
       return this.cachedLines;
     }
     const paddingX = Number(this.paddingX ?? 0);
@@ -11493,17 +12722,19 @@ function installMarkdownPatch() {
           out.push(" ".repeat(width));
         for (const l of lines) {
           const withLeft = leftMargin + l;
-          const pad = Math.max(0, width - visibleWidth2(withLeft));
+          const pad = Math.max(0, width - visibleWidth3(withLeft));
           out.push(withLeft + " ".repeat(pad));
         }
         for (let i = 0;i < paddingY; i++)
           out.push(" ".repeat(width));
         this.cachedText = this.text;
         this.cachedWidth = width;
+        this.__prismantisStyleVersion = sv;
         this.cachedLines = out.length > 0 ? out : [""];
         return this.cachedLines;
       }
     }
+    this.__prismantisStyleVersion = sv;
     return origRender.call(this, width);
   };
 }
@@ -11598,6 +12829,7 @@ function prismantisExtension(pi) {
   const rebuildStyle = () => {
     built = buildStyle(config, cwd);
     currentStyle = built.style;
+    bumpStyleVersion();
   };
   const syncPiTheme = (ctx) => {
     if (!config.enabled)
@@ -11770,22 +13002,11 @@ function prismantisExtension(pi) {
         return;
       }
       if (sub === "setup") {
-        const keys = Object.keys(SETTING_CHOICES);
-        const items = keys.map((k) => `${k}: ${String(config[k])}`);
-        const picked = await ctx.ui.select("Prismantis setup (select a setting to cycle)", items);
-        if (!picked)
-          return;
-        const key = picked.split(":")[0].trim();
-        const choices = SETTING_CHOICES[key];
-        const chosen = await ctx.ui.select(`Set ${key} (current: ${String(config[key])})`, choices.map(String));
-        if (chosen === undefined)
-          return;
-        config[key] = chosen === "true" ? true : chosen === "false" ? false : chosen;
-        saveConfig(config);
-        rebuildStyle();
-        if (key === "theme")
+        await openSetupModal(ctx, config, cwd, (next) => {
+          config = next;
+          rebuildStyle();
           syncPiTheme(ctx);
-        ctx.ui.notify(`Prismantis ${key} = ${String(config[key])}`, "info");
+        }, tokens[1]);
         return;
       }
       const noc = built.noctalia ? `${built.noctalia.source} (${built.noctalia.mode})` : "preset";
@@ -11797,5 +13018,5 @@ export {
   prismantisExtension as default
 };
 
-//# debugId=7F933DFE0070F68264756E2164756E21
+//# debugId=34B9EA819EE2581264756E2164756E21
 //# sourceMappingURL=prismantis.js.map
