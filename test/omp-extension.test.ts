@@ -163,3 +163,45 @@ test('OMP direct reply rows use paint width, reflow without stripes, and keep le
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('rerendering tracked replies terminates when the host redraws synchronously', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pimantis-omp-rerender-'))
+  const previous = process.env.PIMANTIS_AGENT_DIR
+  process.env.PIMANTIS_AGENT_DIR = dir
+  writeFileSync(join(dir, 'pimantis.json'), JSON.stringify({ enabled: true }))
+  try {
+    type Api = Parameters<typeof pimantis>[0]
+    type RowsRenderer = Parameters<NonNullable<Api['registerAssistantRowsRenderer']>>[0]
+    type Handler = Parameters<Api['registerCommand']>[1]['handler']
+    let rowsRenderer: RowsRenderer | undefined
+    let handler: Handler | undefined
+    const api: Api = {
+      on() {},
+      registerAssistantRowsRenderer(value) { rowsRenderer = value },
+      registerAssistantTextRenderer() {},
+      registerMessageRenderer() {},
+      registerCommand(_name, options) { handler = options.handler },
+      sendMessage() {},
+    }
+    const replies = [1, 2, 3].map(timestamp => ({ message: { timestamp }, contentIndex: 0, text: `Reply ${timestamp}`, streaming: false }))
+    let redraws = 0
+    const ctx = { cwd: dir, hasUI: false, ui: {
+      notify() {},
+      custom: async () => { throw new Error('No overlay in this test') },
+      // Like OMP's live dock: a redraw runs the reply renderer before returning, which re-tracks the reply.
+      rerenderMessage(timestamp: number) {
+        if (++redraws > 100) throw new Error('rerenderAll did not terminate')
+        rowsRenderer!(replies.find(r => r.message.timestamp === timestamp)!)
+      },
+    } }
+    pimantis(api)
+    for (const reply of replies) rowsRenderer!(reply)
+    await handler!('on', ctx)
+    expect(redraws).toBe(replies.length)
+  } finally {
+    if (previous === undefined) delete process.env.PIMANTIS_AGENT_DIR
+    else process.env.PIMANTIS_AGENT_DIR = previous
+    setAgentDirOverride(undefined)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

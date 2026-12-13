@@ -150,7 +150,9 @@ export default function pimantisOmpExtension(pi: OmpExtensionAPI) {
   const rerenderAll = () => {
     const rerender = latestCtx?.ui.rerenderMessage
     if (!rerender) return
-    for (const timestamp of drawn) rerender.call(latestCtx!.ui, timestamp)
+    // Snapshot: a redraw re-runs the renderer, whose trackReply re-adds the timestamp to `drawn`;
+    // iterating the live Set would then revisit it forever and wedge the main thread.
+    for (const timestamp of [...drawn]) rerender.call(latestCtx!.ui, timestamp)
   }
 
   const rebuildStyle = () => {

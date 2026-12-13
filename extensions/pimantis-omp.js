@@ -13091,7 +13091,7 @@ function pimantisOmpExtension(pi) {
     const rerender = latestCtx?.ui.rerenderMessage;
     if (!rerender)
       return;
-    for (const timestamp of drawn)
+    for (const timestamp of [...drawn])
       rerender.call(latestCtx.ui, timestamp);
   };
   const rebuildStyle = () => {
@@ -13318,5 +13318,5 @@ export {
   encodeRows
 };
 
-//# debugId=6F781E9D81B15D4464756E2164756E21
+//# debugId=487B035EB43F8DAD64756E2164756E21
 //# sourceMappingURL=pimantis-omp.js.map
