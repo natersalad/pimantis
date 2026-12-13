@@ -1,7 +1,15 @@
 import { deflateSync } from 'node:zlib'
-import { getCellDimensions } from '@earendil-works/pi-tui'
 import type { VElement, VNode } from './jsx-runtime'
 import { width as graphemeWidth, graphemes } from './core/layout'
+
+export type CellDimensions = { widthPx: number; heightPx: number }
+
+// The host (Pi or OMP) supplies the terminal cell size; Kitty pie pictures use it for aspect ratio.
+let getCellDimensions: () => CellDimensions = () => ({ widthPx: 9, heightPx: 20 })
+
+export function setCellDimensionsProvider(provider: () => CellDimensions): void {
+  getCellDimensions = provider
+}
 
 const ANSI_RE = /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|_[^\x1b]*\x1b\\|\[[0-9;?]*[ -/]*[@-~])/g
 
@@ -82,7 +90,9 @@ function applyStyle(text: string, st: TextStyle): string {
   if (!text) return ''
   const open = styleOpen(st)
   let out = open ? `${open}${text}\x1b[0m` : text
-  if (st.url) out = `\x1b]8;;${st.url}\x07${out}\x1b]8;;\x07`
+  if (st.url && !/[\x00-\x20\x7f-\x9f]/.test(st.url)) {
+    out = `\x1b]8;;${st.url}\x07${out}\x1b]8;;\x07`
+  }
   return out
 }
 
@@ -102,6 +112,7 @@ function collectSpans(node: VNode, inherited: TextStyle, out: Span[]): void {
     return
   }
   const p = node.props
+  const isLink = node.type === 'Link'
   const next: TextStyle = {
     color: (p.color as string | undefined) ?? inherited.color,
     backgroundColor: (p.backgroundColor as string | undefined) ?? inherited.backgroundColor,
@@ -110,9 +121,13 @@ function collectSpans(node: VNode, inherited: TextStyle, out: Span[]): void {
     dimColor: p.dimColor !== undefined ? Boolean(p.dimColor) : inherited.dimColor,
     underline: p.underline !== undefined ? Boolean(p.underline) : inherited.underline,
     strikethrough: p.strikethrough !== undefined ? Boolean(p.strikethrough) : inherited.strikethrough,
-    url: (p.url as string | undefined) ?? inherited.url,
+    url: ((isLink ? p.href ?? p.url : p.url) as string | undefined) ?? inherited.url,
   }
-  for (const c of node.children) collectSpans(c, next, out)
+  // Prismantis links use href with an optional label or styled children, not Text's url prop.
+  const children = isLink && node.children.length === 0
+    ? [String(p.label ?? p.href ?? p.url ?? '')]
+    : node.children
+  for (const c of children) collectSpans(c, next, out)
 }
 
 function renderSpansToLines(spans: Span[], maxWidth: number, wrapMode?: string): string[] {
@@ -228,6 +243,16 @@ function isElement(node: VNode): node is VElement {
   return Boolean(node && typeof node === 'object' && !Array.isArray(node) && 'type' in node)
 }
 
+function isStretchClip(node: VNode): boolean {
+  if (!isElement(node) || node.type !== 'Box' || node.props.flexDirection !== 'column' || node.children.length !== 1) return false
+  // The core's clip wrapper has no height/spacing of its own. Do not classify decorated or
+  // explicitly sized columns as rails: their own constraints must still contribute height.
+  if (Object.keys(node.props).some(key => key !== 'key' && key !== 'flexDirection' && key !== 'minWidth')) return false
+  const child = node.children[0]
+  return isElement(child) && child.type === 'Box' && child.props.height === 0
+    && Number(child.props.flexGrow ?? 0) > 0 && child.props.overflow === 'hidden'
+}
+
 function measureIntrinsicWidth(node: VNode, maxW: number): number {
   const lines = renderNode(node, maxW)
   let max = 0
@@ -275,28 +300,37 @@ export function renderNode(node: VNode, maxWidth: number, inheritedBg?: string):
     })()
     // Omit `c=` in Kitty graphics so Ghostty/Kitty preserves exact 1:1 pixel aspect ratio (a true circle),
     // and reserve enough horizontal spacer columns for the real cell aspect ratio so the legend sits cleanly beside it.
+    // Emit one 1-row horizontal strip per line so fullscreen scroll views clip cleanly without bleeding over the editor.
     const reserveCols = Math.max(
       cols,
       Math.ceil((rows * cell.heightPx * (src.width / src.height)) / Math.max(1, cell.widthPx)),
     )
-    const compressed = deflateSync(Buffer.from(src.rgba, 'base64')).toString('base64')
+    const raw = Buffer.from(src.rgba, 'base64')
+    const rowBytes = src.width * 4
     const CHUNK = 4096
-    const params = `a=T,f=32,o=z,s=${src.width},v=${src.height},r=${rows},C=1,q=2`
-    let seq = ''
-    if (compressed.length <= CHUNK) {
-      seq = `\x1b_G${params};${compressed}\x1b\\`
-    } else {
-      for (let off = 0; off < compressed.length; off += CHUNK) {
-        const chunk = compressed.slice(off, off + CHUNK)
-        const last = off + CHUNK >= compressed.length
-        if (off === 0) seq += `\x1b_G${params},m=1;${chunk}\x1b\\`
-        else if (last) seq += `\x1b_Gm=0;${chunk}\x1b\\`
-        else seq += `\x1b_Gm=1;${chunk}\x1b\\`
-      }
-    }
     const blank = ' '.repeat(reserveCols)
-    const lines = [seq + blank]
-    for (let r = 1; r < rows; r++) lines.push(blank)
+    const lines: string[] = []
+    for (let r = 0; r < rows; r++) {
+      const y0 = Math.round((r * src.height) / rows)
+      const y1 = Math.round(((r + 1) * src.height) / rows)
+      const stripH = Math.max(1, y1 - y0)
+      const slice = raw.subarray(y0 * rowBytes, y1 * rowBytes)
+      const compressed = deflateSync(slice).toString('base64')
+      const params = `a=T,f=32,o=z,s=${src.width},v=${stripH},r=1,C=1,q=2`
+      let seq = ''
+      if (compressed.length <= CHUNK) {
+        seq = `\x1b_G${params};${compressed}\x1b\\`
+      } else {
+        for (let off = 0; off < compressed.length; off += CHUNK) {
+          const chunk = compressed.slice(off, off + CHUNK)
+          const last = off + CHUNK >= compressed.length
+          if (off === 0) seq += `\x1b_G${params},m=1;${chunk}\x1b\\`
+          else if (last) seq += `\x1b_Gm=0;${chunk}\x1b\\`
+          else seq += `\x1b_Gm=1;${chunk}\x1b\\`
+        }
+      }
+      lines.push(seq + blank)
+    }
     return lines
   }
 
@@ -371,6 +405,33 @@ export function renderNode(node: VNode, maxWidth: number, inheritedBg?: string):
     // Row layout
     if (children.length === 1 && !isElement(children[0]!)) {
       contentLines = renderNode(children[0]!, innerMaxW, bg)
+    } else if (p.flexWrap === 'wrap' && children.every(c => !isElement(c) || !Number(c.props.flexGrow ?? 0))) {
+      // Wrapping row (Ink/Yoga semantics): children keep their natural width and move to a new
+      // line when the current one is full, instead of being squeezed into narrower columns.
+      const items = children.map(c => {
+        const lines = renderNode(c, innerMaxW, bg)
+        return { lines, w: lines.reduce((a, l) => Math.max(a, visibleWidth(l)), 0) }
+      })
+      const rowsOfItems: (typeof items)[] = []
+      let lineW = 0
+      for (const item of items) {
+        const current = rowsOfItems.at(-1)
+        if (current && lineW + colGap + item.w <= innerMaxW) {
+          current.push(item)
+          lineW += colGap + item.w
+        } else {
+          rowsOfItems.push([item])
+          lineW = item.w
+        }
+      }
+      contentLines = []
+      for (const [i, line] of rowsOfItems.entries()) {
+        if (i > 0) for (let g = 0; g < rowGap; g++) contentLines.push('')
+        const height = line.reduce((a, item) => Math.max(a, item.lines.length), 0)
+        for (let r = 0; r < height; r++) {
+          contentLines.push(line.map(item => padLineRight(item.lines[r] ?? '', item.w, undefined)).join(' '.repeat(colGap)))
+        }
+      }
     } else if (children.length > 0) {
       const renderedChildren: { lines: string[]; w: number; grow: number }[] = []
       const gapsTotal = Math.max(0, children.length - 1) * colGap
@@ -382,7 +443,7 @@ export function renderNode(node: VNode, maxWidth: number, inheritedBg?: string):
         const grow = isElement(c) ? Number(c.props.flexGrow ?? 0) : 0
         const cWidth = isElement(c) && typeof c.props.width === 'number' ? c.props.width : undefined
         const shrink = isElement(c) && c.props.flexShrink !== undefined ? Number(c.props.flexShrink) : 1
-        return { node: c, grow, cWidth, shrink }
+        return { node: c, grow, cWidth, shrink, stretchClip: align === 'stretch' && isStretchClip(c) }
       })
 
       for (const m of meta) {
@@ -412,7 +473,10 @@ export function renderNode(node: VNode, maxWidth: number, inheritedBg?: string):
         }
       }
 
-      const maxH = finalBlocks.reduce((a, b) => Math.max(a, b.lines.length), 0)
+      // A zero-basis clipped rail stretches to its siblings, not to its oversized contents.
+      // Keep its width and painted rows, but let normal content determine how many rows we emit.
+      const sizingBlocks = finalBlocks.filter((_, i) => !meta[i]!.stretchClip)
+      const maxH = (sizingBlocks.length ? sizingBlocks : finalBlocks).reduce((a, b) => Math.max(a, b.lines.length), 0)
       const totalUsedW = finalBlocks.reduce((a, b) => a + b.w, 0) + gapsTotal
       const targetRowW = explicitW !== undefined || justify === 'flex-end' || justify === 'space-between' || justify === 'center'
         ? Math.max(innerMaxW, totalUsedW)
@@ -458,7 +522,8 @@ export function renderNode(node: VNode, maxWidth: number, inheritedBg?: string):
   }
   for (let i = 0; i < padBottom; i++) paddedLines.push(padLineRight('', boxInnerTotalW, bg))
 
-  const bcOpen = borderColor ? fgCode(borderColor) : ''
+  const bgBleed = p.borderBackground === true && bg ? bgCode(bg) : ''
+  const bcOpen = bgBleed + (borderColor ? fgCode(borderColor) : '')
   const bcClose = bcOpen ? '\x1b[0m' : ''
   const paintB = (s: string) => (bcOpen ? `${bcOpen}${s}${bcClose}` : s)
 

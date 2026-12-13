@@ -1,0 +1,555 @@
+diff --git a/packages/coding-agent/src/extensibility/extensions/loader.ts b/packages/coding-agent/src/extensibility/extensions/loader.ts
+index fede44cd9d..d5c2a912f8 100644
+--- a/packages/coding-agent/src/extensibility/extensions/loader.ts
++++ b/packages/coding-agent/src/extensibility/extensions/loader.ts
+@@ -61,6 +61,7 @@ import type {
+ 	ToolDefinition,
+ 	ToolInfo,
+ 	TranscriptPresenter,
++	UserMessageRenderer,
+ } from "./types";
+ 
+ installLegacyPiSpecifierShim();
+@@ -322,6 +323,15 @@ class ConcreteExtensionAPI implements ExtensionAPI, IExtensionRuntime {
+ 		this.extension.assistantTextRenderers.push(renderer);
+ 	}
+ 
++	registerUserMessageRenderer(renderer: UserMessageRenderer): void {
++		if (typeof renderer !== "function") {
++			throw new TypeError(
++				`registerUserMessageRenderer expects a function, got ${typeof renderer} (extension ${this.extension.path})`,
++			);
++		}
++		this.extension.userMessageRenderers.push(renderer);
++	}
++
+ 	registerTranscriptPresenter(presenter: TranscriptPresenter): () => void {
+ 		if (typeof presenter !== "function") {
+ 			throw new TypeError(
+@@ -495,6 +505,7 @@ function createExtension(extensionPath: string, resolvedPath: string): Extension
+ 		toolRegistrationListeners: new Set(),
+ 		assistantThinkingRenderers: [],
+ 		assistantTextRenderers: [],
++		userMessageRenderers: [],
+ 		transcriptPresenters: [],
+ 		linkSchemes: [],
+ 		fileWriteFallbackHandlers: [],
+diff --git a/packages/coding-agent/src/extensibility/extensions/render-types.ts b/packages/coding-agent/src/extensibility/extensions/render-types.ts
+index 9ba11e4cce..365fb85eee 100644
+--- a/packages/coding-agent/src/extensibility/extensions/render-types.ts
++++ b/packages/coding-agent/src/extensibility/extensions/render-types.ts
+@@ -119,6 +119,19 @@ export interface AssistantTextRenderContext {
+  */
+ export type AssistantTextRenderer = (context: AssistantTextRenderContext) => string | undefined;
+ 
++/** The original, display-only user prompt; session and copy/edit data are unchanged. */
++export interface UserMessageRenderContext {
++	readonly text: string;
++	readonly timestamp?: number;
++	readonly liveSteered: boolean;
++}
++
++/** First defined output wins; undefined or a throw keeps the stock prompt available. */
++export type UserMessageRenderer = (
++	context: UserMessageRenderContext,
++	theme: ExtensionTheme,
++) => ExtensionRender | undefined;
++
+ /**
+  * One transcript block a {@link TranscriptPresenter} decides the display of. Later omp versions
+  * add block types; answer `undefined` for a `type` you do not know.
+diff --git a/packages/coding-agent/src/extensibility/extensions/runner.ts b/packages/coding-agent/src/extensibility/extensions/runner.ts
+index ad0b09bc75..45cfcc5c4e 100644
+--- a/packages/coding-agent/src/extensibility/extensions/runner.ts
++++ b/packages/coding-agent/src/extensibility/extensions/runner.ts
+@@ -126,6 +126,7 @@ import type {
+ 	ToolResultEvent,
+ 	ToolResultEventResult,
+ 	TranscriptPresenter,
++	UserMessageRenderer,
+ 	UserBashEvent,
+ 	UserBashEventResult,
+ 	UserPythonEvent,
+@@ -136,6 +137,7 @@ import {
+ 	cfgExtensionAssistantTextRenderers,
+ 	cfgExtensionHandlersToolCallTimeoutMs,
+ 	cfgExtensionTranscriptPresenters,
++	cfgExtensionUserMessageRenderers,
+ } from "../settings";
+ 
+ /** Combined result from all before_agent_start handlers */
+@@ -1712,6 +1714,12 @@ export class ExtensionRunner {
+ 		return this.#drawingExtensions().flatMap(ext => ext.assistantTextRenderers);
+ 	}
+ 
++	/** Active prompt renderers, independently gated from assistant text renderers. */
++	getUserMessageRenderers(): UserMessageRenderer[] {
++		if (!this.settings || !cfgExtensionUserMessageRenderers.get(this.settings)) return [];
++		return this.#drawingExtensions().flatMap(ext => ext.userMessageRenderers);
++	}
++
+ 	/**
+ 	 * Transcript presenters in extension load order, skipping suspended extensions; none while
+ 	 * `extensionRenderers.transcriptPresenters` is off. Each answers plain data read inside its guard
+diff --git a/packages/coding-agent/src/extensibility/extensions/startup-deferral.ts b/packages/coding-agent/src/extensibility/extensions/startup-deferral.ts
+index ca2b29c2bc..50c8414f2f 100644
+--- a/packages/coding-agent/src/extensibility/extensions/startup-deferral.ts
++++ b/packages/coding-agent/src/extensibility/extensions/startup-deferral.ts
+@@ -6,7 +6,7 @@
+  * that must exist before the first frame: model providers (startup model
+  * resolution), keyboard shortcuts (bound once at editor setup), composer shapes
+  * (installed at UI init), file-mutation fallbacks (installed at runner init), or
+- * custom message renderers, assistant reply renderers and link schemes (the
++ * custom message renderers, user prompt and assistant reply renderers and link schemes (the
+  * first frame replays the transcript with them, and the schemes reach the
+  * markdown renderer at UI init), or the todo backend `todo.backend` selects
+  * (a resumed session's list goes to it at `session_start`; an extension whose
+@@ -23,7 +23,7 @@ import type { Extension } from "./types";
+ 
+ // Bumped whenever canBindAfterStartup counts a new registration, so verdicts recorded without it
+ // are not trusted.
+-const CACHE_PREFIX = "extension_startup:v3:";
++const CACHE_PREFIX = "extension_startup:v4:";
+ const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+ 
+ interface StartupVerdict {
+@@ -81,6 +81,7 @@ export function canBindAfterStartup(extension: Extension): boolean {
+ 		extension.fileWriteFallbackHandlers.length === 0 &&
+ 		extension.fileDeleteFallbackHandlers.length === 0 &&
+ 		extension.assistantTextRenderers.length === 0 &&
++		extension.userMessageRenderers.length === 0 &&
+ 		extension.assistantThinkingRenderers.length === 0 &&
+ 		extension.linkSchemes.length === 0 &&
+ 		extension.messageRenderers.size === 0
+diff --git a/packages/coding-agent/src/extensibility/extensions/types.ts b/packages/coding-agent/src/extensibility/extensions/types.ts
+index aa4a174223..e71ecbc5eb 100644
+--- a/packages/coding-agent/src/extensibility/extensions/types.ts
++++ b/packages/coding-agent/src/extensibility/extensions/types.ts
+@@ -18,6 +18,7 @@ import type {
+ 	ExtensionWidgetContent,
+ 	MessageRenderer,
+ 	TranscriptPresenter,
++	UserMessageRenderer,
+ } from "./render-types";
+ export type {
+ 	AssistantThinkingRenderer,
+@@ -38,6 +39,8 @@ export {
+ 	type TranscriptEvent,
+ 	type TranscriptPresentation,
+ 	type TranscriptPresenter,
++	type UserMessageRenderContext,
++	type UserMessageRenderer,
+ } from "./render-types";
+ import type { type as ArkType } from "@oh-my-pi/omptype";
+ import type * as TypeBox from "@oh-my-pi/omptype/typebox";
+@@ -453,9 +456,9 @@ export interface ExtensionUIContext {
+ 	onTerminalInput(handler: TerminalInputHandler): () => void;
+ 
+ 	/**
+-	 * Draw the assistant reply sent at `timestamp` (`message.timestamp`) again, re-running the
+-	 * assistant text renderers, e.g. after a click changed what they return. Interactive mode only,
+-	 * and only while `extensionRenderers.assistantText` is on; a no-op elsewhere.
++	 * Draw the user prompt or assistant reply sent at `timestamp` (`message.timestamp`) again.
++	 * Interactive mode only, with the corresponding `extensionRenderers.userMessages` or
++	 * `extensionRenderers.assistantText` setting on; a no-op elsewhere.
+ 	 */
+ 	rerenderMessage(timestamp: number): void;
+ 
+@@ -2187,6 +2190,12 @@ export interface ExtensionAPI {
+ 	 */
+ 	registerAssistantTextRenderer(renderer: AssistantTextRenderer): void;
+ 
++	/**
++	 * Draw user prompts without changing session, copy/edit or model text. First defined output
++	 * wins; undefined or a throw falls back. Interactive only, with extensionRenderers.userMessages on.
++	 */
++	registerUserMessageRenderer?(renderer: UserMessageRenderer): void;
++
+ 	/**
+ 	 * Choose how the main session's transcript blocks are drawn (see {@link TranscriptBlock}).
+ 	 * Presenters are asked in extension load order, the first answer other than `undefined` wins;
+@@ -2639,6 +2648,7 @@ export interface Extension {
+ 	toolRegistrationListeners?: Set<ToolRegistrationListener>;
+ 	assistantThinkingRenderers: AssistantThinkingRenderer[];
+ 	assistantTextRenderers: AssistantTextRenderer[];
++	userMessageRenderers: UserMessageRenderer[];
+ 	/** Presenters registered with `registerTranscriptPresenter`, in registration order. */
+ 	transcriptPresenters: TranscriptPresenter[];
+ 	/** Link schemes claimed with `registerLinkScheme`, lowercase. */
+diff --git a/packages/coding-agent/src/extensibility/settings.ts b/packages/coding-agent/src/extensibility/settings.ts
+index 6344e4ebc2..5016e46ef4 100644
+--- a/packages/coding-agent/src/extensibility/settings.ts
++++ b/packages/coding-agent/src/extensibility/settings.ts
+@@ -165,6 +165,19 @@ export const cfgExtensionAssistantTextRenderers = register({
+ 	},
+ });
+ 
++export const cfgExtensionUserMessageRenderers = register({
++	id: "extensionRenderers.userMessages",
++	type: "boolean",
++	default: false,
++	ui: {
++		tab: "tools",
++		group: "Extensions",
++		label: "Extension Prompt Renderers",
++		description:
++			"Let extensions change how user prompts are drawn; the session, copy/edit actions, exports and model context keep the original prompt",
++	},
++});
++
+ export const cfgExtensionTranscriptPresenters = register({
+ 	id: "extensionRenderers.transcriptPresenters",
+ 	type: "boolean",
+diff --git a/packages/coding-agent/src/modes/controllers/extension-ui-controller.ts b/packages/coding-agent/src/modes/controllers/extension-ui-controller.ts
+index d97c564a47..a3e02e236b 100644
+--- a/packages/coding-agent/src/modes/controllers/extension-ui-controller.ts
++++ b/packages/coding-agent/src/modes/controllers/extension-ui-controller.ts
+@@ -35,7 +35,7 @@ import { getSessionSlashCommands } from "../../extensibility/extensions/get-comm
+ import { extensionLinkClicksAvailable } from "../../extensibility/extensions/link-clicks";
+ import type { ExtensionHostUIContext } from "../../extensibility/extensions/runner";
+ import type { ExtensionUiHost } from "../../extensibility/extensions/render-types";
+-import { cfgExtensionAssistantTextRenderers } from "../../extensibility/settings";
++import { cfgExtensionAssistantTextRenderers, cfgExtensionUserMessageRenderers } from "../../extensibility/settings";
+ import type { ComposerOwner, InteractiveModeContext, InteractiveSelectorDialogOptions } from "../../modes/types";
+ import { normalizeCustomMessagePayload, USER_INTERRUPT_LABEL } from "../../session/messages";
+ import { launchTerminal } from "../../subprocess/terminal-launch";
+@@ -227,14 +227,21 @@ export class ExtensionUiController {
+ 	}
+ 
+ 	/**
+-	 * Redraw every transcript block of the reply sent at `timestamp` (and the link browser's copy) so
+-	 * the assistant text renderers run anew; rows already in scrollback rebuild it.
++	 * Redraw the prompt or reply sent at `timestamp` (and the link browser's copy) so
++	 * its extension renderers run anew; rows already in scrollback rebuild it.
+ 	 */
+-	#rerenderAssistantMessage(timestamp: number): void {
+-		if (!cfgExtensionAssistantTextRenderers.get(this.ctx.settings)) return;
+-		this.ctx.rerenderInLinkBrowser(timestamp);
++	#rerenderMessage(timestamp: number): void {
++		const assistant = cfgExtensionAssistantTextRenderers.get(this.ctx.settings);
++		const user = cfgExtensionUserMessageRenderers.get(this.ctx.settings);
++		if (!assistant && !user) return;
++		if (assistant) this.ctx.rerenderInLinkBrowser(timestamp);
+ 		this.ctx.redrawTranscriptBlocks(this.ctx.shell.transcript.blocks(), (_block, entry) => {
+-			if (entry?.kind !== "assistant") return false;
++			if (user && entry?.kind === "message" && entry.message.role === "user" && !entry.message.synthetic) {
++				if (entry.message.timestamp !== timestamp || !entry.renderRevision) return false;
++				entry.renderRevision.set(entry.renderRevision.peek() + 1);
++				return true;
++			}
++			if (!assistant || entry?.kind !== "assistant") return false;
+ 			const message = entry.view.message.peek();
+ 			if (message?.timestamp !== timestamp) return false;
+ 			entry.view.message.set({ ...message });
+@@ -261,7 +268,7 @@ export class ExtensionUiController {
+ 			approve: (prompt, dialogOptions) => this.showCollabAwareApproval(prompt, dialogOptions),
+ 			notify: (message, type) => this.showHookNotify(message, type),
+ 			onTerminalInput: handler => this.addExtensionTerminalInputListener(handler),
+-			rerenderMessage: timestamp => this.#rerenderAssistantMessage(timestamp),
++			rerenderMessage: timestamp => this.#rerenderMessage(timestamp),
+ 			refreshTranscript: ids => this.ctx.refreshTranscriptPresentation(new Set(ids)),
+ 			getLinkClicksAvailable: extensionLinkClicksAvailable,
+ 			setStatus: (key, text) => this.setHookStatus(key, text),
+diff --git a/packages/coding-agent/src/modes/interactive-mode.ts b/packages/coding-agent/src/modes/interactive-mode.ts
+index 2d1a2718e2..83138b88c7 100644
+--- a/packages/coding-agent/src/modes/interactive-mode.ts
++++ b/packages/coding-agent/src/modes/interactive-mode.ts
+@@ -397,6 +397,7 @@ import {
+ 	cfgExtensionAssistantTextRenderers,
+ 	cfgExtensionHandlersModeControl,
+ 	cfgExtensionTranscriptPresenters,
++	cfgExtensionUserMessageRenderers,
+ } from "../extensibility/settings";
+ import { cfgGoalContinuationModes, cfgGoalEnabled } from "../goals/settings";
+ import { type GoalModeState, goalContinuationActivity, goalFromModeData } from "../goals/state";
+@@ -532,6 +533,7 @@ const cfgLiveUiSettings = combine({
+ 	"tui.renderSvg": cfgTuiRenderSvg,
+ 	"tui.renderEmbeds": cfgTuiRenderEmbeds,
+ 	"extensionRenderers.assistantText": cfgExtensionAssistantTextRenderers,
++	"extensionRenderers.userMessages": cfgExtensionUserMessageRenderers,
+ 	"extensionRenderers.transcriptPresenters": cfgExtensionTranscriptPresenters,
+ 	"tui.autoGraph": cfgTuiAutoGraph,
+ 	"tui.textSizing": cfgTuiTextSizing,
+@@ -3234,7 +3236,14 @@ export class InteractiveMode implements InteractiveModeContext {
+ 			// The adopted card now stands for the canonical message (rewind, presenters, link lookups).
+ 			const card = present.at(-1)!;
+ 			this.transcriptBlocks.set(message, card);
+-			this.#presenter.register(card, { kind: "message", message });
++			const previous = this.#presenter.transcriptEntry(card);
++			this.#presenter.register(card, {
++				kind: "message",
++				message,
++				...(previous?.kind === "message" && previous.renderRevision
++					? { renderRevision: previous.renderRevision }
++					: {}),
++			});
+ 			return;
+ 		}
+ 		for (const block of blocks) transcript.remove(block);
+@@ -3519,6 +3528,7 @@ export class InteractiveMode implements InteractiveModeContext {
+ 			this.#eventController.applyAssistantTextRenderers();
+ 			rebuildChat = true;
+ 		}
++		if (any("extensionRenderers.userMessages")) this.#presenter.refreshRenderers();
+ 		if (any("extensionRenderers.transcriptPresenters")) this.#syncTranscriptPresenters();
+ 		// Rows in scrollback were written with the old link and heading forms.
+ 		if (any("tui.hyperlinks", "tui.textSizing")) {
+@@ -3591,7 +3601,6 @@ export class InteractiveMode implements InteractiveModeContext {
+ 		this.closeLinkBrowser();
+ 		this.#presenter.refreshRenderers();
+ 		this.#eventController.applyAssistantTextRenderers();
+-		this.shell.host?.replayHistory();
+ 	}
+ 
+ 	/** Raise `link_activate` for `url` on the extension runner of the transcript it was drawn in. */
+diff --git a/packages/coding-agent/src/modes/interactive/messages.tsx b/packages/coding-agent/src/modes/interactive/messages.tsx
+index f266357143..00fa0b5ba7 100644
+--- a/packages/coding-agent/src/modes/interactive/messages.tsx
++++ b/packages/coding-agent/src/modes/interactive/messages.tsx
+@@ -13,7 +13,7 @@ import { type Accessor, type JSXNode, type Signal, signal } from "@oh-my-pi/pi-t
+ import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
+ import type { AdvisorMessageDetails } from "../../advisor";
+ import { COLLAB_PROMPT_MESSAGE_TYPE } from "../../collab/protocol";
+-import type { MessageRenderer } from "../../extensibility/extensions/render-types";
++import type { MessageRenderer, UserMessageRenderer } from "../../extensibility/extensions/render-types";
+ import { LAUNCH_COMPLETION_MESSAGE_TYPE } from "../../session/launch-completion";
+ import {
+ 	BACKGROUND_TAN_DISPATCH_MESSAGE_TYPE,
+@@ -110,6 +110,8 @@ export interface MessageFace {
+ /** `explicit` options for a prompt (live submissions know the chip links already). */
+ export interface MessageFaceOptions {
+ 	readonly imageLinks?: readonly (string | undefined)[];
++	/** Supplied by the transcript presenter so replay and live prompts share renderer revisions. */
++	readonly userRenderers?: Accessor<readonly UserMessageRenderer[]>;
+ }
+ 
+ /** The face of `message`, or undefined when it draws nothing (tool results, hidden custom messages). */
+@@ -314,6 +316,7 @@ function promptFace(
+ 					promptZones: env.promptZones,
+ 					promptZoneKey: message,
+ 					magicKeywords: env.magicKeywords,
++					renderers: options?.userRenderers,
+ 					...(env.fleet ? { fleet: env.fleet } : {}),
+ 					onAction: act => env.onUserAction(act, { text, images, timestamp: message.timestamp }),
+ 				}}
+diff --git a/packages/coding-agent/src/modes/interactive/transcript.tsx b/packages/coding-agent/src/modes/interactive/transcript.tsx
+index 0aa389b251..95fd61f768 100644
+--- a/packages/coding-agent/src/modes/interactive/transcript.tsx
++++ b/packages/coding-agent/src/modes/interactive/transcript.tsx
+@@ -183,11 +183,21 @@ export class TranscriptPresenter {
+ 	}
+ 
+ 	/**
+-	 * Hand every reply the extensions' current text and thinking renderers (a suspension, a resume or
+-	 * the `extensionRenderers.assistantText` toggle changed them); live replies redraw.
++	 * Hand prompts and replies the extensions' current renderers after a toggle or suspension.
++	 * Live blocks react; retired blocks ask for at most one replay before the next frame.
+ 	 */
+ 	refreshRenderers(): void {
+ 		this.#rendererRevision.set(this.#rendererRevision.peek() + 1);
++		for (const block of this.#host.shell.transcript.blocks()) {
++			const entry = this.transcriptEntry(block);
++			const rendered =
++				entry?.kind === "assistant" ||
++				(entry?.kind === "message" && entry.message.role === "user" && !entry.message.synthetic);
++			if (rendered && this.#host.shell.transcript.retired(block)) {
++				this.#oweReplay();
++				break;
++			}
++		}
+ 	}
+ 
+ 	/**
+@@ -398,7 +408,13 @@ export class TranscriptPresenter {
+ 		message: AgentMessage,
+ 		options?: MessageFaceOptions & { readonly live?: boolean; readonly before?: TranscriptBlock },
+ 	): TranscriptBlock | undefined {
+-		const face = messageFace(message, this.#host.messages, options);
++		const renderRevision = signal(0);
++		const userRenderers = () => {
++			this.#rendererRevision();
++			renderRevision();
++			return this.#host.viewSession.extensionRunner?.getUserMessageRenderers() ?? [];
++		};
++		const face = messageFace(message, this.#host.messages, { ...options, userRenderers });
+ 		if (!face) return undefined;
+ 		const { display } = this.#host;
+ 		if (face.reaction) this.#reactionTarget = face.reaction;
+@@ -430,7 +446,7 @@ export class TranscriptPresenter {
+ 			prompt: message.role === "user" && !message.synthetic && !message.parentIrc,
+ 			...(compact ? { compact } : {}),
+ 		});
+-		this.register(block, { kind: "message", message });
++		this.register(block, { kind: "message", message, renderRevision });
+ 		if (!options?.live) this.#settle(block);
+ 		return block;
+ 	}
+diff --git a/packages/coding-agent/src/modes/types.ts b/packages/coding-agent/src/modes/types.ts
+index e430f3d7d2..f86ace7801 100644
+--- a/packages/coding-agent/src/modes/types.ts
++++ b/packages/coding-agent/src/modes/types.ts
+@@ -355,7 +355,7 @@ export type TranscriptEntry =
+ 	| { readonly kind: "assistant"; readonly view: AssistantView }
+ 	| { readonly kind: "tool"; readonly tool: PendingTool }
+ 	| { readonly kind: "exec"; readonly run: ExecRun }
+-	| { readonly kind: "message"; readonly message: AgentMessage };
++	| { readonly kind: "message"; readonly message: AgentMessage; readonly renderRevision?: Signal<number> };
+ 
+ export interface InteractiveModeInitOptions {
+ 	suppressWelcomeIntro?: boolean;
+diff --git a/packages/coding-agent/src/sdk.ts b/packages/coding-agent/src/sdk.ts
+index d2326c9e29..dcd3fa4305 100644
+--- a/packages/coding-agent/src/sdk.ts
++++ b/packages/coding-agent/src/sdk.ts
+@@ -6091,6 +6091,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
+ 									extension.shortcuts.size > 0 ||
+ 									extension.composerShapes.size > 0 ||
+ 									extension.assistantTextRenderers.length > 0 ||
++									extension.userMessageRenderers.length > 0 ||
+ 									extension.assistantThinkingRenderers.length > 0 ||
+ 									extension.linkSchemes.length > 0 ||
+ 									extension.messageRenderers.size > 0,
+diff --git a/packages/coding-agent/src/ui/styles/messages/user.ts b/packages/coding-agent/src/ui/styles/messages/user.ts
+index b7e36f3d69..0328815c40 100644
+--- a/packages/coding-agent/src/ui/styles/messages/user.ts
++++ b/packages/coding-agent/src/ui/styles/messages/user.ts
+@@ -39,6 +39,7 @@ interface UserTerm {
+ 	zoneKey?: object;
+ 	steered?: boolean;
+ 	reaction?: string;
++	customFailed?: boolean;
+ }
+ 
+ interface PromptTerm {
+@@ -128,12 +129,37 @@ function firstContentRow(rows: readonly string[]): number {
+ 
+ function paintUser(node: UiNode, cx: PaintContext): Block {
+ 	const theme = cx.theme;
+-	const prompt = node.children().find(child => child.kind === "md");
++	const children = node.children();
++	const term = termOf<UserTerm>(node);
++	const custom = children.find(child => propsOf<{ role: string }>(child).role === "omp.user.custom");
++	if (custom) {
++		const block = cx.paint(custom, cx.width);
++		// A rows renderer can throw while painting, after its factory returned successfully.
++		if (!termOf<UserTerm>(node).customFailed) {
++			const rows = [...block.rows];
++			if (term.steered || term.reaction !== undefined) {
++				rows.unshift(`${term.steered ? theme.fg("accent", "*") : ""}${term.reaction ?? ""}`);
++			}
++			const markedRow = term.steered || term.reaction !== undefined ? 1 : 0;
++			return rows.length > markedRow && term.zones
++				? {
++						...block,
++						rows,
++						historyMark: {
++							key: term.zoneKey ?? node,
++							row: markedRow,
++							before: ZONE_START,
++							after: ZONE_CLOSE,
++						},
++					}
++				: { ...block, rows };
++		}
++	}
++	const prompt = children.find(child => child.kind === "md");
+ 	if (!prompt) return EMPTY_BLOCK;
+ 	const rows = bubbleRows(cx, prompt, cx.width);
+ 	if (rows.length === 0) return EMPTY_BLOCK;
+ 	if (cx.height === 1) return { rows: [rows[firstContentRow(rows)]!] };
+-	const term = termOf<UserTerm>(node);
+ 	if (term.steered || term.reaction !== undefined) {
+ 		const marker = term.steered ? theme.fg("accent", "*") : "";
+ 		const emoji = term.reaction ?? "";
+diff --git a/packages/coding-agent/src/ui/transcript/messages/user-message.tsx b/packages/coding-agent/src/ui/transcript/messages/user-message.tsx
+index 42c2302c07..8b5d94ddc7 100644
+--- a/packages/coding-agent/src/ui/transcript/messages/user-message.tsx
++++ b/packages/coding-agent/src/ui/transcript/messages/user-message.tsx
+@@ -16,8 +16,11 @@
+  * Terminal look: `omp.user` (`src/ui/styles/messages/user.ts`).
+  */
+ import type { ImageContent } from "@oh-my-pi/pi-ai";
+-import { For, type JSXNode, type Reactive, read, Show } from "@oh-my-pi/pi-tui";
+-import { formatBytes } from "@oh-my-pi/pi-utils";
++import { computed, For, type JSXNode, nativeRendering, type Reactive, read, Show, signal } from "@oh-my-pi/pi-tui";
++import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
++import { formatBytes, logger } from "@oh-my-pi/pi-utils";
++import type { UserMessageRenderer } from "../../../extensibility/extensions/render-types";
++import { extensionOutput, extensionTheme } from "../../extensions/render-output";
+ import type { TspSpan } from "@oh-my-pi/pi-wire";
+ import { type GlowingKeyword, magicKeywordLetters } from "../../composer/magic-keywords";
+ import type { FleetView } from "../../fleet/types";
+@@ -68,6 +71,8 @@ export interface UserMessageModel {
+ 	readonly onAction?: (act: string) => void;
+ 	/** The session's fleet: agent chips show their state and open their thread. */
+ 	readonly fleet?: FleetView;
++	/** Display-only prompt renderers; absent/empty keeps the stock bubble. */
++	readonly renderers?: Reactive<readonly UserMessageRenderer[]>;
+ }
+ 
+ function timeOf(at: number, hour12: boolean | undefined): { short: string; full: string } {
+@@ -170,6 +175,8 @@ export function SyntheticMessage(props: {
+ 	);
+ }
+ 
++const failedUserRenderers = new WeakSet<UserMessageRenderer>();
++
+ /** A user prompt bubble. */
+ export function UserMessage(props: { model: UserMessageModel }): JSXNode {
+ 	const { model } = props;
+@@ -202,6 +209,37 @@ export function UserMessage(props: { model: UserMessageModel }): JSXNode {
+ 		if (reaction !== undefined) out.push({ text: reaction, steered: false });
+ 		return out;
+ 	};
++	const customFailed = signal(false);
++	const custom = computed(() => {
++		const renderers = read(model.renderers) ?? [];
++		customFailed.set(false);
++		if (synthetic || nativeRendering() || renderers.length === 0) return undefined;
++		const theme = extensionTheme(currentTheme());
++		for (const renderer of renderers) {
++			const report = (error: unknown): void => {
++				if (!failedUserRenderers.has(renderer)) {
++					failedUserRenderers.add(renderer);
++					logger.warn("User message renderer failed; drawing the original prompt", { error: String(error) });
++				}
++			};
++			try {
++				const output = renderer(
++					Object.freeze({ text: model.text, timestamp: model.timestamp, liveSteered: model.liveSteered === true }),
++					theme,
++				);
++				if (output === undefined) continue;
++				return extensionOutput(output, {
++					onError: error => {
++						report(error);
++						customFailed.set(true);
++					},
++				});
++			} catch (error) {
++				report(error);
++			}
++		}
++		return undefined;
++	});
+ 	return (
+ 		<card
+ 			role={synthetic ? "omp.user.synthetic" : "omp.user"}
+@@ -222,6 +260,7 @@ export function UserMessage(props: { model: UserMessageModel }): JSXNode {
+ 				zoneKey: model.promptZoneKey,
+ 				steered: model.liveSteered === true,
+ 				reaction: read(model.reaction),
++				customFailed: customFailed(),
+ 			})}
+ 			onAction={(act, event) => {
+ 				// An agent chip in the prompt: open that item.
+@@ -246,6 +285,9 @@ export function UserMessage(props: { model: UserMessageModel }): JSXNode {
+ 					))}
+ 				</row>
+ 			)}
++			<Show when={() => custom() !== undefined && !customFailed()}>
++				<col role="omp.user.custom">{custom}</col>
++			</Show>
+ 			<md text={display.text} marks={marks} term={() => ({ chips, synthetic, keywords: keywords() })} />
+ 			<Show when={() => badges().length > 0}>
+ 				<row key="badges" gap="xs" justify="end" role="omp.user.badges">

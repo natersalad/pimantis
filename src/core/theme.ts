@@ -44,8 +44,10 @@ export type Style = {
   taskStyle: 'checks' | 'ticks' | 'box' | 'progress'
   listMarker: 'dots' | 'dash'
   promptStyle: 'bubble' | 'framed' | 'wide' | 'bar' | 'chevron' | 'off'
-  replyStyle: 'auto' | 'bubble' | 'solid' | 'framed' | 'off'
+  replyStyle: 'auto' | 'bubble' | 'bleed' | 'solid' | 'framed' | 'off'
   bubbleLabels: 'large' | 'small' | 'off'
+  /** Name over reply bubbles: the host agent (`Pi` when unset). */
+  agentLabel?: string
   clock: Clock
   toolStyle: 'chat' | 'tree-dim' | 'tree-bold' | 'classic'
   toolOutput: 'full' | 'quiet' | 'rows'
@@ -73,6 +75,8 @@ export type Style = {
   sectionCopyButtons: boolean
   htmlCopy: ClipboardBackend | null
   images: boolean
+  /** Draw text pies with Unicode 16 octant glyphs (terminals that draw them: Ghostty, kitty, WezTerm). */
+  octants?: boolean
   nativeCode?: boolean
   gridFace?: boolean
   monoFace?: boolean
@@ -146,7 +150,7 @@ export const resolveStyle = (options: PluginOptions): Style => {
     taskStyle: pick(options.taskStyle, ['checks', 'ticks', 'box', 'progress'] as const, 'checks'),
     listMarker: pick(options.listMarker, ['dots', 'dash'] as const, 'dots'),
     promptStyle: pick(options.promptStyle, ['bubble', 'framed', 'wide', 'bar', 'chevron', 'off'] as const, 'bubble'),
-    replyStyle: pick(options.replyStyle, ['auto', 'bubble', 'solid', 'framed', 'off'] as const, 'auto'),
+    replyStyle: pick(options.replyStyle, ['auto', 'bubble', 'bleed', 'solid', 'framed', 'off'] as const, 'auto'),
     bubbleLabels: pick(options.bubbleLabels, ['large', 'small', 'off'] as const, 'large'),
     clock: pick(options.clock, ['off', '24h', '12h'] as const, 'off'),
     toolStyle: pick(options.toolStyle, ['chat', 'tree-dim', 'tree-bold', 'classic'] as const, 'chat'),

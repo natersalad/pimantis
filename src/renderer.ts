@@ -58,9 +58,10 @@ export function renderDiffLines(
   style: Style,
   columns: number,
   id = 'diff',
+  bare = false,
 ): string[] | null {
   const safeCols = Math.max(24, columns)
-  const tree = renderDiffCard(EL, style, output, () => null, id, safeCols)
+  const tree = renderDiffCard(EL, style, output, () => null, id, safeCols, bare)
   if (!tree) return null
   return renderNode(tree, safeCols)
 }

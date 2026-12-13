@@ -110,12 +110,12 @@ const artWidth = (art: string) => remember(artWidths, art, () => Math.max(...art
 
 export const mermaidText = (source: string, ascii: boolean, columns: number, pieColors = 0): string | null => mermaidArt(source, ascii, columns, pieColors)?.text ?? null
 
-const mermaidArt = (source: string, ascii: boolean, columns: number, pieColors: number, aspect = 2): ChartArt | null =>
-  remember(fitted, `${ascii}:${columns}:${pieColors}:${aspect}:${source}`, () => {
+const mermaidArt = (source: string, ascii: boolean, columns: number, pieColors: number, aspect = 2, octants = false): ChartArt | null =>
+  remember(fitted, `${ascii}:${columns}:${pieColors}:${aspect}:${octants}:${source}`, () => {
     source = source.replace(INLINE_TAG, '')
     if (source.length > MAX_CHARS || source.split('\n').length > MAX_LINES) return null
     const own = OWN[kindOf(source).toLowerCase()]
-    if (own) return own(labelEntities(source, false), ascii, columns, pieColors, aspect)
+    if (own) return own(labelEntities(source, false), ascii, columns, pieColors, aspect, octants)
     const fits = (art: string | null) => art === null || artWidth(art) <= columns - 2
     const wide = draw(source, ascii, columns)
     const art = fits(wide) ? wide : (draw(source, ascii, columns, 1) ?? wide)
@@ -207,7 +207,8 @@ const barStart = (row: string[], c: number): number => {
   return start
 }
 
-type Painted = { grid: string[][]; colors: (string | undefined)[][] }
+/** `backs`: cell backgrounds, where a pie cell holds two slices. */
+type Painted = { grid: string[][]; colors: (string | undefined)[][]; backs?: (string | undefined)[][] }
 
 const hueOf = (hex: string): number | undefined => {
   const [r, g, b] = [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16) / 255) as [number, number, number]
@@ -235,7 +236,32 @@ export const distinctHues = (colors: string[], reserve: string[]): string[] => {
   }, [])
 }
 
-export const diagramPalette = (t: Theme): string[] => [...new Set([t.link, t.number, t.heading, t.emphasis, t.path, t.codeFlag, t.accent])].filter((c): c is string => c !== undefined)
+const shiftHue = (hex: string, deg: number): string => {
+  const [r, g, b] = [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16) / 255) as [number, number, number]
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min
+  const l = (max + min) / 2
+  const s = d ? Math.max(0.35, Math.min(0.65, d / (1 - Math.abs(2 * l - 1)))) : 0.45
+  const baseH = !d ? 0 : max === r ? ((g - b) / d + (g < b ? 6 : 0)) * 60 : max === g ? ((b - r) / d + 2) * 60 : ((r - g) / d + 4) * 60
+  const h = (baseH + deg + 360) % 360
+  const c = (1 - Math.abs(2 * l - 1)) * s
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1))
+  const m = l - c / 2
+  const [r1, g1, b1] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x]
+  return `#${[r1, g1, b1].map(v => Math.round((v + m) * 255).toString(16).padStart(2, '0')).join('')}`
+}
+
+export const diagramPalette = (t: Theme): string[] => {
+  const out = [...new Set([t.link, t.number, t.heading, t.emphasis, t.path, t.codeFlag, t.accent])].filter((c): c is string => c !== undefined)
+  if (out.length >= 7) return out
+  const seed = out.find(c => /^#[0-9a-f]{6}$/i.test(c))
+  if (!seed) return out
+  for (const deg of [90, 150, 210, 270, 330, 45, 120, 180, 240, 300]) {
+    if (out.length >= 7) break
+    const cand = shiftHue(seed, deg)
+    if (!out.includes(cand) && !clashes(cand, out)) out.push(cand)
+  }
+  return out
+}
 
 const paint = (art: string, t: Theme, series?: number[][]): Painted => {
   const grid = art.split('\n').map(cells)
@@ -296,19 +322,23 @@ const paint = (art: string, t: Theme, series?: number[][]): Painted => {
   return { grid, colors: color }
 }
 
-const paintPie = (art: string, slices: number[][], t: Theme): Painted => {
+const paintPie = (art: string, slices: number[][], t: Theme, backs?: number[][]): Painted => {
   const palette = diagramPalette(t)
   const grid = art.split('\n').map(cells)
   const named: Record<number, string | undefined> = { [LINE_HUE]: t.diagram, [ARROW_HUE]: t.accent, [GOOD_HUE]: t.diffAdded, [BAD_HUE]: t.diffRemoved }
   const hue = (slice: number) => (slice in named ? named[slice] : slice < 0 ? t.diagramText : palette[slice % palette.length])
-  return { grid, colors: grid.map((row, r) => row.map((_, c) => hue(slices[r]?.[c] ?? -1))) }
+  return {
+    grid,
+    colors: grid.map((row, r) => row.map((_, c) => hue(slices[r]?.[c] ?? -1))),
+    backs: backs && grid.map((row, r) => row.map((_, c) => ((backs[r]?.[c] ?? -1) >= 0 ? palette[backs[r]![c]! % palette.length] : undefined))),
+  }
 }
 
 const painted = new WeakMap<Theme, Map<string, Painted>>()
 
 const piePainted = new WeakMap<Theme, WeakMap<number[][], Painted>>()
 
-const painting = (theme: Theme, art: string, slices?: number[][], series?: number[][]): Painted => {
+const painting = (theme: Theme, art: string, slices?: number[][], series?: number[][], backs?: number[][]): Painted => {
   if (!slices) {
     const cache = painted.get(theme) ?? new Map<string, Painted>()
     painted.set(theme, cache)
@@ -316,13 +346,13 @@ const painting = (theme: Theme, art: string, slices?: number[][], series?: numbe
   }
   const cache = piePainted.get(theme) ?? new WeakMap<number[][], Painted>()
   piePainted.set(theme, cache)
-  const done = cache.get(slices) ?? paintPie(art, slices, theme)
+  const done = cache.get(slices) ?? paintPie(art, slices, theme, backs)
   cache.set(slices, done)
   return done
 }
 
-export const boxArt = ({ Box, Text }: ElementTable, style: Style, art: string, key: string, marks: [string[], Mark][] = [], slices?: number[][], series?: number[][]): RenderElement => {
-  const { grid, colors } = painting(style.theme, art, slices, series)
+export const boxArt = ({ Box, Text }: ElementTable, style: Style, art: string, key: string, marks: [string[], Mark][] = [], slices?: number[][], series?: number[][], backs?: number[][]): RenderElement => {
+  const { grid, colors, backs: fills } = painting(style.theme, art, slices, series, backs)
   const visual = style.reorder && style.shape === 'visual' && hasRtl(art)
   return (
     <Box key={key} flexDirection="column" paddingLeft={mirrored(style) ? 0 : 2}>
@@ -333,15 +363,17 @@ export const boxArt = ({ Box, Text }: ElementTable, style: Style, art: string, k
           for (let c = 0; c + phrase.length <= row.length; c++)
             if (phrase.every((ch, k) => row[c + k] === ch)) for (let k = 0; k < phrase.length; k++) marked[c + k] = mark
         const hueAt = (p: number) => colors[i]?.[from[p]!]
+        const fillAt = (p: number) => fills?.[i]?.[from[p]!]
         const markAt = (p: number) => marked[from[p]!]
         const parts: RenderElement[] = []
         let at = 0
         while (at < chars.length) {
           const hue = hueAt(at)
+          const fill = fillAt(at)
           const mark = markAt(at)
           let end = at + 1
-          while (end < chars.length && hueAt(end) === hue && markAt(end) === mark) end++
-          parts.push(<Text key={`t${parts.length}`} color={hue} {...mark}>{chars.slice(at, end).join('')}</Text>)
+          while (end < chars.length && hueAt(end) === hue && fillAt(end) === fill && markAt(end) === mark) end++
+          parts.push(<Text key={`t${parts.length}`} color={hue} {...(fill ? { backgroundColor: fill } : {})} {...mark}>{chars.slice(at, end).join('')}</Text>)
           at = end
         }
         return <Text key={`${key}.${i}`} {...heldLtr(style)} {...artFace(style)}>{parts.length ? parts : ' '}</Text>
@@ -392,13 +424,21 @@ const piePicture = (el: ElementTable, style: Style, pie: Pie, key: string): Rend
   if (!Image || colors.some(c => c === null)) return null
   const side = 2 * pie.radius * PIE_ROW_PX
   const rgba = remember(pictures, `${side}:${pie.bounds}:${colors}`, () => base64(pieRgba(pie.bounds, colors as Rgb[], side)), 8)
+  const legendGap = 4
+  const legendWidth = pie.legend.length > 0 ? 3 + Math.max(...pie.legend.map(width)) : 0
+  const chartWidth = 4 * pie.radius + (legendWidth > 0 ? legendGap + legendWidth : 0)
+  const titlePad = pie.title ? Math.max(0, Math.floor((chartWidth - width(pie.title)) / 2)) : 0
   const { Box, Text } = el
   return (
-    <Box key={key} flexDirection="column" paddingLeft={2}>
-      {pie.title ? <Text color={style.theme.diagramText}>{pie.title}</Text> : null}
+    <Box key={key} flexDirection="column" paddingLeft={4} paddingY={1}>
+      {pie.title ? (
+        <Box marginBottom={1} paddingLeft={titlePad}>
+          <Text color={style.theme.diagramText}>{pie.title}</Text>
+        </Box>
+      ) : null}
       <Box flexDirection="row">
         <Image source={{ rgba, width: side, height: side }} columns={4 * pie.radius} rows={2 * pie.radius} alt="pie chart" />
-        <Box flexDirection="column" paddingLeft={3} marginTop={Math.floor((2 * pie.radius - pie.legend.length) / 2)}>
+        <Box flexDirection="column" paddingLeft={legendGap} marginTop={Math.floor((2 * pie.radius - pie.legend.length) / 2)}>
           {pie.legend.map((line, i) => (
             <Text key={`l${i}`} color={style.theme.diagramText}>
               <Text color={palette[i % palette.length]}>██</Text>
@@ -420,7 +460,7 @@ const chartHues = ({ grid, colors }: Painted): Ink[][] => colors.map((row, r) =>
 
 const chartElement = (el: ElementTable, style: Style, art: ChartArt, block: Extract<Block, { kind: 'code' }>, key: string): RenderElement =>
   (art.pie && style.images && !block.isOpen && !mirrored(style) && !hasRtl(art.text) ? piePicture(el, style, art.pie, key) : null) ??
-  boxArt(el, style, art.text, key, inlineMarks(block.lines.join('\n')), art.slices, art.series)
+  boxArt(el, style, art.text, key, inlineMarks(block.lines.join('\n')), art.slices, art.series, art.backs)
 
 const capNote = (source: string) => {
   const lines = source.split('\n').length
@@ -436,7 +476,7 @@ const drawnArt = (el: ElementTable, style: Style, blocks: Block[], columns: numb
       const source = block.lines.join('\n')
       let narrowest = Infinity
       for (const max of [Infinity, 24, 12]) {
-        const art = mermaidArt(max === Infinity ? source : shortenEdgeLabels(source, max), style.mermaidAscii, columns, pieColors, cellAspect(style))
+        const art = mermaidArt(max === Infinity ? source : shortenEdgeLabels(source, max), style.mermaidAscii, columns, pieColors, cellAspect(style), style.octants === true)
         const wide = art === null ? Infinity : artWidth(art.text)
         narrowest = Math.min(narrowest, wide)
         if (art === null || wide > columns - 2) continue

@@ -1,4 +1,4 @@
-import { QUADRANTS } from './charts'
+import { OCTANTS, QUADRANTS } from './charts'
 import { ratexColor } from './latex'
 import { cells, width } from './layout'
 import { holdVisual } from './rtl'
@@ -248,6 +248,8 @@ const QUARTERS = [[0, 0, 0.5, 0.5], [0.5, 0, 1, 0.5], [0, 0.5, 0.5, 1], [0.5, 0.
 export const blockFill = (glyph: string): number[][] | undefined => {
   const quadrant = QUADRANTS.indexOf(glyph)
   if (quadrant > 0) return QUARTERS.filter((_, i) => (quadrant >> i) & 1)
+  const octant = OCTANTS.indexOf(glyph)
+  if (octant > 0) return [...Array(8).keys()].filter(k => (octant >> k) & 1).map(k => [(k % 2) / 2, Math.floor(k / 2) / 4, (k % 2 + 1) / 2, (Math.floor(k / 2) + 1) / 4])
   const code = glyph.codePointAt(0) ?? 0
   if (code > 0x2580 && code < 0x2588) return [[0, (0x2588 - code) / 8, 1, 1]]
   if (code > 0x2588 && code < 0x2590) return [[0, 0, (0x2590 - code) / 8, 1]]

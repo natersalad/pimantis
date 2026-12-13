@@ -2,7 +2,7 @@
 import { existsSync as existsSync3, unwatchFile, watchFile } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { join as join4 } from "node:path";
-import { Markdown, visibleWidth as visibleWidth3 } from "@earendil-works/pi-tui";
+import { getCellDimensions as getCellDimensions2, Markdown, matchesKey, visibleWidth as visibleWidth2, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 // src/config.ts
 import { existsSync as existsSync2, mkdirSync, readFileSync as readFileSync2, writeFileSync } from "node:fs";
@@ -1041,7 +1041,7 @@ var resolveStyle = (options) => {
     taskStyle: pick(options.taskStyle, ["checks", "ticks", "box", "progress"], "checks"),
     listMarker: pick(options.listMarker, ["dots", "dash"], "dots"),
     promptStyle: pick(options.promptStyle, ["bubble", "framed", "wide", "bar", "chevron", "off"], "bubble"),
-    replyStyle: pick(options.replyStyle, ["auto", "bubble", "solid", "framed", "off"], "auto"),
+    replyStyle: pick(options.replyStyle, ["auto", "bubble", "bleed", "solid", "framed", "off"], "auto"),
     bubbleLabels: pick(options.bubbleLabels, ["large", "small", "off"], "large"),
     clock: pick(options.clock, ["off", "24h", "12h"], "off"),
     toolStyle: pick(options.toolStyle, ["chat", "tree-dim", "tree-bold", "classic"], "chat"),
@@ -1239,6 +1239,7 @@ var DEFAULT_CONFIG = {
   clock: "off",
   toolStyle: "chat",
   toolOutput: "quiet",
+  editDiff: true,
   diffStyle: "card",
   codeStyle: "plain",
   pieStyle: "round",
@@ -1252,7 +1253,10 @@ var DEFAULT_CONFIG = {
   latex: false
 };
 var ALL_THEMES = ["terminal", ...PRESET_NAMES];
+var agentDirOverride;
 function getAgentDir(env = process.env, home = homedir2()) {
+  if (agentDirOverride)
+    return agentDirOverride;
   const configured = env.PI_CODING_AGENT_DIR;
   if (!configured)
     return join2(home, ".pi", "agent");
@@ -1305,6 +1309,7 @@ function buildStyle(config, cwd = process.cwd(), env = process.env, home = homed
           theme: { ...ANSI_FALLBACK_THEME },
           background: undefined,
           images,
+          octants: images,
           cwd,
           home
         },
@@ -1323,6 +1328,7 @@ function buildStyle(config, cwd = process.cwd(), env = process.env, home = homed
         ...style,
         background: noctalia.background ?? style.background,
         images,
+        octants: images,
         cwd,
         home
       },
@@ -1334,6 +1340,7 @@ function buildStyle(config, cwd = process.cwd(), env = process.env, home = homed
     style: {
       ...style,
       images,
+      octants: images,
       cwd,
       home
     },
@@ -1341,40 +1348,8 @@ function buildStyle(config, cwd = process.cwd(), env = process.env, home = homed
   };
 }
 
-// src/jsx-runtime.ts
-var Fragment = "Fragment";
-function flatten2(items, out = []) {
-  for (const item of items) {
-    if (item === null || item === undefined || typeof item === "boolean")
-      continue;
-    if (Array.isArray(item))
-      flatten2(item, out);
-    else
-      out.push(item);
-  }
-  return out;
-}
-function h2(type, props, ...children) {
-  const flat = flatten2(children);
-  if (typeof type === "function") {
-    const res = type({ ...props ?? {}, children: flat });
-    if (res && typeof res === "object" && !Array.isArray(res) && "type" in res)
-      return res;
-    return { type: Fragment, props: {}, children: flatten2([res]) };
-  }
-  return { type, props: props ?? {}, children: flat };
-}
-var EL = {
-  Box: "Box",
-  Text: "Text",
-  Link: "Link",
-  Image: "Image",
-  Fragment
-};
-
 // src/ansi-layout.ts
 import { deflateSync } from "node:zlib";
-import { getCellDimensions } from "@earendil-works/pi-tui";
 
 // src/core/layout.ts
 var WIDE = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{20000}-\u{3FFFD}\u20E3]|\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F/u;
@@ -1473,6 +1448,10 @@ var columnWidths = (natural, available, gap, words = []) => {
 };
 
 // src/ansi-layout.ts
+var getCellDimensions = () => ({ widthPx: 9, heightPx: 20 });
+function setCellDimensionsProvider(provider) {
+  getCellDimensions = provider;
+}
 var ANSI_RE = /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|_[^\x1b]*\x1b\\|\[[0-9;?]*[ -/]*[@-~])/g;
 function stripAnsi(s) {
   return s.replace(ANSI_RE, "");
@@ -1576,8 +1555,9 @@ function applyStyle(text, st) {
     return "";
   const open = styleOpen(st);
   let out = open ? `${open}${text}\x1B[0m` : text;
-  if (st.url)
+  if (st.url && !/[\x00-\x20\x7f-\x9f]/.test(st.url)) {
     out = `\x1B]8;;${st.url}\x07${out}\x1B]8;;\x07`;
+  }
   return out;
 }
 function collectSpans(node, inherited, out) {
@@ -1593,6 +1573,7 @@ function collectSpans(node, inherited, out) {
     return;
   }
   const p = node.props;
+  const isLink = node.type === "Link";
   const next = {
     color: p.color ?? inherited.color,
     backgroundColor: p.backgroundColor ?? inherited.backgroundColor,
@@ -1601,9 +1582,10 @@ function collectSpans(node, inherited, out) {
     dimColor: p.dimColor !== undefined ? Boolean(p.dimColor) : inherited.dimColor,
     underline: p.underline !== undefined ? Boolean(p.underline) : inherited.underline,
     strikethrough: p.strikethrough !== undefined ? Boolean(p.strikethrough) : inherited.strikethrough,
-    url: p.url ?? inherited.url
+    url: (isLink ? p.href ?? p.url : p.url) ?? inherited.url
   };
-  for (const c of node.children)
+  const children = isLink && node.children.length === 0 ? [String(p.label ?? p.href ?? p.url ?? "")] : node.children;
+  for (const c of children)
     collectSpans(c, next, out);
 }
 function renderSpansToLines(spans, maxWidth, wrapMode) {
@@ -1716,6 +1698,14 @@ function padLineRight(line, targetW, bg) {
 function isElement(node) {
   return Boolean(node && typeof node === "object" && !Array.isArray(node) && "type" in node);
 }
+function isStretchClip(node) {
+  if (!isElement(node) || node.type !== "Box" || node.props.flexDirection !== "column" || node.children.length !== 1)
+    return false;
+  if (Object.keys(node.props).some((key) => key !== "key" && key !== "flexDirection" && key !== "minWidth"))
+    return false;
+  const child = node.children[0];
+  return isElement(child) && child.type === "Box" && child.props.height === 0 && Number(child.props.flexGrow ?? 0) > 0 && child.props.overflow === "hidden";
+}
 function renderNode(node, maxWidth, inheritedBg) {
   if (node === null || node === undefined || typeof node === "boolean")
     return [];
@@ -1753,28 +1743,35 @@ function renderNode(node, maxWidth, inheritedBg) {
       }
     })();
     const reserveCols = Math.max(cols, Math.ceil(rows * cell.heightPx * (src.width / src.height) / Math.max(1, cell.widthPx)));
-    const compressed = deflateSync(Buffer.from(src.rgba, "base64")).toString("base64");
+    const raw = Buffer.from(src.rgba, "base64");
+    const rowBytes = src.width * 4;
     const CHUNK = 4096;
-    const params = `a=T,f=32,o=z,s=${src.width},v=${src.height},r=${rows},C=1,q=2`;
-    let seq = "";
-    if (compressed.length <= CHUNK) {
-      seq = `\x1B_G${params};${compressed}\x1B\\`;
-    } else {
-      for (let off = 0;off < compressed.length; off += CHUNK) {
-        const chunk = compressed.slice(off, off + CHUNK);
-        const last = off + CHUNK >= compressed.length;
-        if (off === 0)
-          seq += `\x1B_G${params},m=1;${chunk}\x1B\\`;
-        else if (last)
-          seq += `\x1B_Gm=0;${chunk}\x1B\\`;
-        else
-          seq += `\x1B_Gm=1;${chunk}\x1B\\`;
-      }
-    }
     const blank = " ".repeat(reserveCols);
-    const lines = [seq + blank];
-    for (let r = 1;r < rows; r++)
-      lines.push(blank);
+    const lines = [];
+    for (let r = 0;r < rows; r++) {
+      const y0 = Math.round(r * src.height / rows);
+      const y1 = Math.round((r + 1) * src.height / rows);
+      const stripH = Math.max(1, y1 - y0);
+      const slice = raw.subarray(y0 * rowBytes, y1 * rowBytes);
+      const compressed = deflateSync(slice).toString("base64");
+      const params = `a=T,f=32,o=z,s=${src.width},v=${stripH},r=1,C=1,q=2`;
+      let seq = "";
+      if (compressed.length <= CHUNK) {
+        seq = `\x1B_G${params};${compressed}\x1B\\`;
+      } else {
+        for (let off = 0;off < compressed.length; off += CHUNK) {
+          const chunk = compressed.slice(off, off + CHUNK);
+          const last = off + CHUNK >= compressed.length;
+          if (off === 0)
+            seq += `\x1B_G${params},m=1;${chunk}\x1B\\`;
+          else if (last)
+            seq += `\x1B_Gm=0;${chunk}\x1B\\`;
+          else
+            seq += `\x1B_Gm=1;${chunk}\x1B\\`;
+        }
+      }
+      lines.push(seq + blank);
+    }
     return lines;
   }
   const p = node.props;
@@ -1844,6 +1841,33 @@ function renderNode(node, maxWidth, inheritedBg) {
   } else {
     if (children.length === 1 && !isElement(children[0])) {
       contentLines = renderNode(children[0], innerMaxW, bg);
+    } else if (p.flexWrap === "wrap" && children.every((c) => !isElement(c) || !Number(c.props.flexGrow ?? 0))) {
+      const items = children.map((c) => {
+        const lines = renderNode(c, innerMaxW, bg);
+        return { lines, w: lines.reduce((a, l) => Math.max(a, visibleWidth(l)), 0) };
+      });
+      const rowsOfItems = [];
+      let lineW = 0;
+      for (const item of items) {
+        const current = rowsOfItems.at(-1);
+        if (current && lineW + colGap + item.w <= innerMaxW) {
+          current.push(item);
+          lineW += colGap + item.w;
+        } else {
+          rowsOfItems.push([item]);
+          lineW = item.w;
+        }
+      }
+      contentLines = [];
+      for (const [i, line] of rowsOfItems.entries()) {
+        if (i > 0)
+          for (let g = 0;g < rowGap; g++)
+            contentLines.push("");
+        const height = line.reduce((a, item) => Math.max(a, item.lines.length), 0);
+        for (let r = 0;r < height; r++) {
+          contentLines.push(line.map((item) => padLineRight(item.lines[r] ?? "", item.w, undefined)).join(" ".repeat(colGap)));
+        }
+      }
     } else if (children.length > 0) {
       const renderedChildren = [];
       const gapsTotal = Math.max(0, children.length - 1) * colGap;
@@ -1853,7 +1877,7 @@ function renderNode(node, maxWidth, inheritedBg) {
         const grow = isElement(c) ? Number(c.props.flexGrow ?? 0) : 0;
         const cWidth = isElement(c) && typeof c.props.width === "number" ? c.props.width : undefined;
         const shrink = isElement(c) && c.props.flexShrink !== undefined ? Number(c.props.flexShrink) : 1;
-        return { node: c, grow, cWidth, shrink };
+        return { node: c, grow, cWidth, shrink, stretchClip: align === "stretch" && isStretchClip(c) };
       });
       for (const m of meta) {
         if (m.grow > 0) {
@@ -1879,7 +1903,8 @@ function renderNode(node, maxWidth, inheritedBg) {
           finalBlocks.push({ lines: rc.lines, w: rc.w });
         }
       }
-      const maxH = finalBlocks.reduce((a, b) => Math.max(a, b.lines.length), 0);
+      const sizingBlocks = finalBlocks.filter((_, i) => !meta[i].stretchClip);
+      const maxH = (sizingBlocks.length ? sizingBlocks : finalBlocks).reduce((a, b) => Math.max(a, b.lines.length), 0);
       const totalUsedW = finalBlocks.reduce((a, b) => a + b.w, 0) + gapsTotal;
       const targetRowW = explicitW !== undefined || justify === "flex-end" || justify === "space-between" || justify === "center" ? Math.max(innerMaxW, totalUsedW) : totalUsedW;
       const extra = Math.max(0, targetRowW - totalUsedW);
@@ -1924,7 +1949,8 @@ function renderNode(node, maxWidth, inheritedBg) {
   }
   for (let i = 0;i < padBottom; i++)
     paddedLines.push(padLineRight("", boxInnerTotalW, bg));
-  const bcOpen = borderColor ? fgCode(borderColor) : "";
+  const bgBleed = p.borderBackground === true && bg ? bgCode(bg) : "";
+  const bcOpen = bgBleed + (borderColor ? fgCode(borderColor) : "");
   const bcClose = bcOpen ? "\x1B[0m" : "";
   const paintB = (s) => bcOpen ? `${bcOpen}${s}${bcClose}` : s;
   const framed = [];
@@ -1947,6 +1973,147 @@ function renderNode(node, maxWidth, inheritedBg) {
     out.push("");
   return out;
 }
+
+// src/commands.ts
+var PIMANTIS_SUBCOMMANDS = ["setup", "demo", "theme", "set", "status", "on", "off", "reset"];
+function pimantisCompletions(prefix) {
+  const parts = prefix.trimStart().split(/\s+/);
+  if (parts.length <= 1) {
+    return PIMANTIS_SUBCOMMANDS.filter((s) => s.startsWith(parts[0] ?? "")).map((s) => ({ value: s, label: s }));
+  }
+  if (parts[0] === "theme") {
+    const q = parts[1] ?? "";
+    return ALL_THEMES.filter((t) => t.startsWith(q)).map((t) => ({ value: `theme ${t}`, label: t }));
+  }
+  if (parts[0] === "set") {
+    const key = parts[1] ?? "";
+    if (parts.length === 2) {
+      return Object.keys(SETTING_CHOICES).filter((k) => k.startsWith(key)).map((k) => ({ value: `set ${k} `, label: k }));
+    }
+    const choices = SETTING_CHOICES[key];
+    if (choices) {
+      const valPrefix = parts[2] ?? "";
+      return choices.map(String).filter((v) => v.startsWith(valPrefix)).map((v) => ({ value: `set ${key} ${v}`, label: v }));
+    }
+  }
+  return null;
+}
+var SETTING_CHOICES = {
+  theme: ALL_THEMES,
+  headingStyle: ["underline", "bold", "uppercase", "banner"],
+  tableStyle: ["box", "rules", "grid", "minimal"],
+  tableLayout: ["classic", "auto", "compact", "stacked"],
+  codeStyle: ["plain", "framed", "filled", "card"],
+  diffStyle: ["card", "full", "marks", "bar"],
+  promptStyle: ["framed", "bubble", "wide", "bar", "chevron", "off"],
+  replyStyle: ["off", "auto", "bubble", "bleed", "solid", "framed"],
+  listMarker: ["dots", "dash"],
+  taskStyle: ["checks", "ticks", "box", "progress"],
+  clock: ["off", "24h", "12h"],
+  toolStyle: ["chat", "tree-dim", "tree-bold", "classic"],
+  toolOutput: ["quiet", "full", "rows"],
+  editDiff: [true, false],
+  pieStyle: ["round", "bars"],
+  mermaid: [true, false],
+  highlightNumbers: [true, false],
+  highlightPaths: [true, false],
+  statusMatrix: ["color", "summary", "group", "off"],
+  testMatrix: ["report", "off"],
+  benchTable: ["trend", "color", "off"],
+  schemaTable: ["full", "types", "keys", "off"],
+  compareTable: ["full", "rank", "pick", "off"],
+  apiTable: ["full", "verbs", "auth", "off"],
+  kvTable: ["full", "sources", "overrides", "off"],
+  groupTable: ["full", "count", "merge", "off"],
+  latex: [false, true]
+};
+var DEMO_MARKDOWN = `# Pimantis
+
+**Status:** Rendered 3 views in 14 ms, latency down 18% to 45 ms. Config at ~/.pi/agent/pimantis.json.
+
+> [!TIP]
+> Switch themes live with \`/pimantis theme tokyo-night\` or \`/pimantis theme terminal\` to follow Noctalia's dynamic light and dark palette.
+
+## Latency & throughput
+
+| Hour (UTC) | p95 (ms) | RPS | Result |
+| :--- | ---: | ---: | :--- |
+| 11:00 | 45 | 432 | ✓ |
+| 12:00 | 47 | 431 | ✓ |
+| 13:00 | 46 | 430 | ✓ |
+| 14:00 | 2029 | 429 | failed |
+
+\`\`\`mermaid
+xychart-beta
+    title "p95 latency (ms) by hour"
+    x-axis ["11:00", "12:00", "13:00", "14:00"]
+    y-axis "ms" 0 --> 2500
+    bar [45, 47, 46, 2029]
+\`\`\`
+
+\`\`\`mermaid
+pie showData
+    title Request share by route
+    "API" : 45
+    "Auth" : 20
+    "Assets" : 18
+    "Search" : 12
+    "Health" : 5
+\`\`\`
+
+## Pipeline
+
+\`\`\`mermaid
+graph LR
+  Prompt --> Parse --> Draw --> Screen
+\`\`\`
+
+## Follow-up checklist
+
+- [x] Tables, charts, and diagrams drawn in the terminal
+- [x] Noctalia dynamic light and dark theming with terminal fallback
+- [ ] Run \`/pimantis setup\` to customize every style option
+
+\`\`\`typescript
+export async function connectWithRetry(maxAttempts = 5) {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const delay = Math.min(2000, 100 * 2 ** attempt)
+    await new Promise((r) => setTimeout(r, delay))
+  }
+}
+\`\`\`
+`;
+
+// src/jsx-runtime.ts
+var Fragment = "Fragment";
+function flatten2(items, out = []) {
+  for (const item of items) {
+    if (item === null || item === undefined || typeof item === "boolean")
+      continue;
+    if (Array.isArray(item))
+      flatten2(item, out);
+    else
+      out.push(item);
+  }
+  return out;
+}
+function h2(type, props, ...children) {
+  const flat = flatten2(children);
+  if (typeof type === "function") {
+    const res = type({ ...props ?? {}, children: flat });
+    if (res && typeof res === "object" && !Array.isArray(res) && "type" in res)
+      return res;
+    return { type: Fragment, props: {}, children: flatten2([res]) };
+  }
+  return { type, props: props ?? {}, children: flat };
+}
+var EL = {
+  Box: "Box",
+  Text: "Text",
+  Link: "Link",
+  Image: "Image",
+  Fragment
+};
 
 // src/core/markdown.ts
 var ALERT = /^\[!(note|tip|important|warning|caution)\]\s*(.*)$/i;
@@ -2683,6 +2850,38 @@ var fit = (label, max) => {
 var pad = (text, size) => text + " ".repeat(Math.max(0, size - width(text)));
 var clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 var QUADRANTS = " ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█";
+var OCTANT_OLD = {
+  0: " ",
+  1: "\uD833\uDEA8",
+  2: "\uD833\uDEAB",
+  3: "\uD83E\uDF82",
+  5: "▘",
+  10: "▝",
+  15: "▀",
+  20: "\uD83E\uDFE6",
+  40: "\uD83E\uDFE7",
+  63: "\uD83E\uDF85",
+  64: "\uD833\uDEA3",
+  80: "▖",
+  85: "▌",
+  90: "▞",
+  95: "▛",
+  128: "\uD833\uDEA0",
+  160: "▗",
+  165: "▚",
+  170: "▐",
+  175: "▜",
+  192: "▂",
+  240: "▄",
+  245: "▙",
+  250: "▟",
+  252: "▆",
+  255: "█"
+};
+var OCTANTS = (() => {
+  let next = 118016;
+  return Array.from({ length: 256 }, (_, mask) => OCTANT_OLD[mask] ?? String.fromCodePoint(next++));
+})();
 var quadrantCell = (sliceAt, cx, cy) => {
   let mask = 0;
   const votes = new Map;
@@ -2693,9 +2892,24 @@ var quadrantCell = (sliceAt, cx, cy) => {
     mask |= bit;
     votes.set(slice, (votes.get(slice) ?? 0) + 1);
   }
-  return [QUADRANTS[mask], mask ? [...votes].sort((a, b) => b[1] - a[1])[0][0] : -1];
+  return [QUADRANTS[mask], mask ? [...votes].sort((a, b) => b[1] - a[1])[0][0] : -1, -1];
 };
-var roundPie = (colors, title, slices, legend, columns, aspect) => {
+var octantCell = (sliceAt, cx, cy) => {
+  const at = Array.from({ length: 8 }, (_, k) => sliceAt(cx + (k % 2 + 0.5) / 2, 2 * cy + (Math.floor(k / 2) + 0.5) / 2));
+  const votes = new Map;
+  for (const slice of at)
+    if (slice >= 0)
+      votes.set(slice, (votes.get(slice) ?? 0) + 1);
+  if (votes.size === 0)
+    return [" ", -1, -1];
+  const ranked = [...votes].sort((a, b) => b[1] - a[1]).map(([slice]) => slice);
+  const hue = ranked[0];
+  const rim = at.some((slice) => slice < 0);
+  const shared = !rim && ranked.length > 1;
+  const mask = at.reduce((bits, slice, k) => (shared ? slice === hue : slice >= 0) ? bits | 1 << k : bits, 0);
+  return [OCTANTS[mask], hue, shared ? ranked[1] : -1];
+};
+var roundPie = (colors, title, slices, legend, columns, aspect, octants) => {
   const radius = Math.min(6, Math.floor((columns - 10 - Math.max(...legend.map(width))) / (2 * aspect)));
   if (radius < 4 || slices.length > colors)
     return null;
@@ -2710,16 +2924,27 @@ var roundPie = (colors, title, slices, legend, columns, aspect) => {
     const turn = (Math.atan2(dx, -dy) / (2 * Math.PI) + 1) % 1;
     return bounds.findIndex((b) => turn < b);
   };
-  const cells = Array.from({ length: 2 * radius }, (_, cy) => Array.from({ length: Math.round(2 * aspect * radius) }, (_, cx) => quadrantCell(sliceAt, cx, cy)));
+  const cell = octants ? octantCell : quadrantCell;
+  const cells = Array.from({ length: 2 * radius }, (_, cy) => Array.from({ length: Math.round(2 * aspect * radius) }, (_, cx) => cell(sliceAt, cx, cy)));
   const rows = cells.map((row) => row.map(([glyph]) => glyph).join(""));
   const hues = cells.map((row) => row.map(([, hue]) => hue));
+  const backs = cells.map((row) => row.map(([, , back]) => back));
   const offset = Math.floor((rows.length - legend.length) / 2);
   legend.forEach((line, i) => {
     rows[offset + i] += `   ██ ${line}`;
     hues[offset + i].push(-1, -1, -1, i, i);
+    backs[offset + i].push(-1, -1, -1, -1, -1);
   });
-  return { text: [...title ? [title.trim()] : [], ...rows.map((r) => r.trimEnd())].join(`
-`), slices: [...title ? [[]] : [], ...hues], pie: { bounds, radius, legend, title: title?.trim() || undefined } };
+  const trimmed = rows.map((r) => r.trimEnd());
+  const chartWidth = Math.max(0, ...trimmed.map(width));
+  const heading = title ? `${" ".repeat(Math.max(0, Math.floor((chartWidth - width(title.trim())) / 2)))}${title.trim()}` : undefined;
+  return {
+    text: [...heading ? [heading, ""] : [], ...trimmed].join(`
+`),
+    slices: [...heading ? [[], []] : [], ...hues],
+    backs: octants ? [...heading ? [[], []] : [], ...backs] : undefined,
+    pie: { bounds, radius, legend, title: title?.trim() || undefined }
+  };
 };
 var sliceOf = (bounds, dx, dy) => {
   const turn = (Math.atan2(dx, -dy) / (2 * Math.PI) + 1) % 1;
@@ -2801,7 +3026,7 @@ var pieLines = (lines, heading, data) => {
   }
   return slices.reduce((sum, s) => sum + s.value, 0) > 0 ? { title, showData, slices } : null;
 };
-var pieText = (source, ascii, columns, colors = 0, aspect = 2) => {
+var pieText = (source, ascii, columns, colors = 0, aspect = 2, octants = false) => {
   const [first = "", ...rest] = body(source);
   const head = /^pie\b(\s+showData)?(?:\s+title\s+(.*))?$/i.exec(first);
   if (!head)
@@ -2812,7 +3037,7 @@ var pieText = (source, ascii, columns, colors = 0, aspect = 2) => {
   const { title, showData, slices } = parsed;
   slices.sort((a, b) => b.value - a.value);
   const rows = shares(slices, showData);
-  return roundPie(ascii ? 0 : colors, title, slices, rows.map((r) => `${r.label} ${r.tail}`), columns, aspect) ?? { text: [...title ? [title.trim()] : [], ...barPie(slices, rows, ascii, columns)].join(`
+  return roundPie(ascii ? 0 : colors, title, slices, rows.map((r) => `${r.label} ${r.tail}`), columns, aspect, octants) ?? { text: [...title ? [title.trim()] : [], ...barPie(slices, rows, ascii, columns)].join(`
 `) };
 };
 var dateParser = (format) => {
@@ -2984,6 +3209,9 @@ var blockFill = (glyph) => {
   const quadrant = QUADRANTS.indexOf(glyph);
   if (quadrant > 0)
     return QUARTERS.filter((_, i) => quadrant >> i & 1);
+  const octant = OCTANTS.indexOf(glyph);
+  if (octant > 0)
+    return [...Array(8).keys()].filter((k) => octant >> k & 1).map((k) => [k % 2 / 2, Math.floor(k / 2) / 4, (k % 2 + 1) / 2, (Math.floor(k / 2) + 1) / 4]);
   const code = glyph.codePointAt(0) ?? 0;
   if (code > 9600 && code < 9608)
     return [[0, (9608 - code) / 8, 1, 1]];
@@ -6666,17 +6894,20 @@ var written = (output) => {
   const out = output;
   return out.type === "create" && typeof out.filePath === "string" && typeof out.content === "string" ? { kind: "created", path: out.filePath, lines: lines(out.content) } : undefined;
 };
-var renderDiffCard = (el, style, output, fold, id, columns) => {
+var renderDiffCard = (el, style, output, fold, id, columns, bare = false) => {
   const budget = { left: DIFF_EXTRA };
   const write = written(output);
-  if (write)
-    return diffRow(el, style, [wholeFileCard(el, style, write, fold, id, "", budget, columns, false)], false);
+  if (write) {
+    const card = wholeFileCard(el, style, write, fold, id, "", budget, columns, false);
+    return bare ? card : diffRow(el, style, [card], false);
+  }
   const rows = diffLines(output);
   if (rows === undefined)
     return;
   const made = editedIntoBeing(output, rows);
   const path = output.filePath;
-  return diffRow(el, style, [made ? wholeFileCard(el, style, made, fold, id, "", budget, columns) : diffBox(el, style, rows, fold, id, "", typeof path === "string" ? path : undefined, budget, columns)], false);
+  const card = made ? wholeFileCard(el, style, made, fold, id, "", budget, columns) : diffBox(el, style, rows, fold, id, "", typeof path === "string" ? path : undefined, budget, columns);
+  return bare ? card : diffRow(el, style, [card], false);
 };
 var PREVIEW_LINES = 10;
 var lineCount = (n) => n === 0 ? "empty" : `${n} ${n === 1 ? "line" : "lines"}`;
@@ -7155,7 +7386,10 @@ var PASTE = /<pasted_content id="([^"]*)">\n?([\s\S]*?)\n?<\/pasted_content id="
 var CHAT_SHARE = 0.75;
 var headDot = (style) => style.smallDot ? "●" : "⬤";
 var youHead = (style) => style.bubbleLabels === "small" ? "You ● " : `You  ${headDot(style)} `;
-var claudeHead = (style) => style.bubbleLabels === "small" ? "● Pi" : `${headDot(style)}  Pi`;
+var claudeHead = (style) => {
+  const label = style.agentLabel ?? "Pi";
+  return style.bubbleLabels === "small" ? `● ${label}` : `${headDot(style)}  ${label}`;
+};
 var youColor = (theme) => theme.promptBorder ?? theme.diffAdded ?? theme.accent;
 var BUBBLE_STEP = 1.3;
 var darkBackground = (hex) => contrast(hex, "#000000") < contrast(hex, "#ffffff");
@@ -7309,7 +7543,8 @@ var replyFrame = (el, style, body, columns) => {
     borderStyle: "round",
     borderColor: claudeColor(t),
     borderDimColor: true,
-    backgroundColor: fill
+    backgroundColor: fill,
+    ...replyLook(style) === "bleed" ? { borderBackground: true } : {}
   }, body);
 };
 var renderReply = (el, style, drawn, first, columns, corner) => {
@@ -11966,14 +12201,14 @@ var fitted = new Map;
 var artWidths = new Map;
 var artWidth = (art) => remember(artWidths, art, () => Math.max(...art.split(`
 `).map(width)));
-var mermaidArt = (source, ascii, columns, pieColors, aspect = 2) => remember(fitted, `${ascii}:${columns}:${pieColors}:${aspect}:${source}`, () => {
+var mermaidArt = (source, ascii, columns, pieColors, aspect = 2, octants = false) => remember(fitted, `${ascii}:${columns}:${pieColors}:${aspect}:${octants}:${source}`, () => {
   source = source.replace(INLINE_TAG, "");
   if (source.length > MAX_CHARS || source.split(`
 `).length > MAX_LINES)
     return null;
   const own = OWN[kindOf(source).toLowerCase()];
   if (own)
-    return own(labelEntities(source, false), ascii, columns, pieColors, aspect);
+    return own(labelEntities(source, false), ascii, columns, pieColors, aspect, octants);
   const fits = (art) => art === null || artWidth(art) <= columns - 2;
   const wide = draw(source, ascii, columns);
   const art = fits(wide) ? wide : draw(source, ascii, columns, 1) ?? wide;
@@ -12065,7 +12300,51 @@ var barStart = (row, c) => {
     start--;
   return start;
 };
-var diagramPalette = (t) => [...new Set([t.link, t.number, t.heading, t.emphasis, t.path, t.codeFlag, t.accent])].filter((c) => c !== undefined);
+var hueOf2 = (hex) => {
+  const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16) / 255);
+  const max = Math.max(r, g, b);
+  const spread = max - Math.min(r, g, b);
+  if (!max || spread / max < 0.25)
+    return;
+  const sector = max === r ? (g - b) / spread : max === g ? 2 + (b - r) / spread : 4 + (r - g) / spread;
+  return (sector * 60 + 360) % 360;
+};
+var clashes = (color, kept) => {
+  const hue = hueOf2(color);
+  return hue !== undefined && kept.some((other) => {
+    const near = hueOf2(other);
+    return near !== undefined && Math.min(Math.abs(hue - near), 360 - Math.abs(hue - near)) < 25;
+  });
+};
+var shiftHue = (hex, deg) => {
+  const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16) / 255);
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+  const l = (max + min) / 2;
+  const s = d ? Math.max(0.35, Math.min(0.65, d / (1 - Math.abs(2 * l - 1)))) : 0.45;
+  const baseH = !d ? 0 : max === r ? ((g - b) / d + (g < b ? 6 : 0)) * 60 : max === g ? ((b - r) / d + 2) * 60 : ((r - g) / d + 4) * 60;
+  const h2 = (baseH + deg + 360) % 360;
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(h2 / 60 % 2 - 1));
+  const m = l - c / 2;
+  const [r1, g1, b1] = h2 < 60 ? [c, x, 0] : h2 < 120 ? [x, c, 0] : h2 < 180 ? [0, c, x] : h2 < 240 ? [0, x, c] : h2 < 300 ? [x, 0, c] : [c, 0, x];
+  return `#${[r1, g1, b1].map((v) => Math.round((v + m) * 255).toString(16).padStart(2, "0")).join("")}`;
+};
+var diagramPalette = (t) => {
+  const out = [...new Set([t.link, t.number, t.heading, t.emphasis, t.path, t.codeFlag, t.accent])].filter((c) => c !== undefined);
+  if (out.length >= 7)
+    return out;
+  const seed = out.find((c) => /^#[0-9a-f]{6}$/i.test(c));
+  if (!seed)
+    return out;
+  for (const deg of [90, 150, 210, 270, 330, 45, 120, 180, 240, 300]) {
+    if (out.length >= 7)
+      break;
+    const cand = shiftHue(seed, deg);
+    if (!out.includes(cand) && !clashes(cand, out))
+      out.push(cand);
+  }
+  return out;
+};
 var paint2 = (art, t, series) => {
   const grid = art.split(`
 `).map(cells);
@@ -12140,17 +12419,21 @@ var paint2 = (art, t, series) => {
   }));
   return { grid, colors: color };
 };
-var paintPie = (art, slices, t) => {
+var paintPie = (art, slices, t, backs) => {
   const palette = diagramPalette(t);
   const grid = art.split(`
 `).map(cells);
   const named = { [LINE_HUE]: t.diagram, [ARROW_HUE]: t.accent, [GOOD_HUE]: t.diffAdded, [BAD_HUE]: t.diffRemoved };
   const hue = (slice) => (slice in named) ? named[slice] : slice < 0 ? t.diagramText : palette[slice % palette.length];
-  return { grid, colors: grid.map((row, r) => row.map((_, c) => hue(slices[r]?.[c] ?? -1))) };
+  return {
+    grid,
+    colors: grid.map((row, r) => row.map((_, c) => hue(slices[r]?.[c] ?? -1))),
+    backs: backs && grid.map((row, r) => row.map((_, c) => (backs[r]?.[c] ?? -1) >= 0 ? palette[backs[r][c] % palette.length] : undefined))
+  };
 };
 var painted = new WeakMap;
 var piePainted = new WeakMap;
-var painting = (theme, art, slices, series) => {
+var painting = (theme, art, slices, series, backs) => {
   if (!slices) {
     const cache = painted.get(theme) ?? new Map;
     painted.set(theme, cache);
@@ -12158,12 +12441,12 @@ var painting = (theme, art, slices, series) => {
   }
   const cache = piePainted.get(theme) ?? new WeakMap;
   piePainted.set(theme, cache);
-  const done = cache.get(slices) ?? paintPie(art, slices, theme);
+  const done = cache.get(slices) ?? paintPie(art, slices, theme, backs);
   cache.set(slices, done);
   return done;
 };
-var boxArt = ({ Box, Text }, style, art, key, marks = [], slices, series) => {
-  const { grid, colors } = painting(style.theme, art, slices, series);
+var boxArt = ({ Box, Text }, style, art, key, marks = [], slices, series, backs) => {
+  const { grid, colors, backs: fills } = painting(style.theme, art, slices, series, backs);
   const visual = style.reorder && style.shape === "visual" && hasRtl(art);
   return /* @__PURE__ */ h(Box, {
     key,
@@ -12180,18 +12463,21 @@ var boxArt = ({ Box, Text }, style, art, key, marks = [], slices, series) => {
           for (let k = 0;k < phrase.length; k++)
             marked[c + k] = mark;
     const hueAt = (p) => colors[i]?.[from[p]];
+    const fillAt = (p) => fills?.[i]?.[from[p]];
     const markAt = (p) => marked[from[p]];
     const parts = [];
     let at = 0;
     while (at < chars.length) {
       const hue = hueAt(at);
+      const fill = fillAt(at);
       const mark = markAt(at);
       let end = at + 1;
-      while (end < chars.length && hueAt(end) === hue && markAt(end) === mark)
+      while (end < chars.length && hueAt(end) === hue && fillAt(end) === fill && markAt(end) === mark)
         end++;
       parts.push(/* @__PURE__ */ h(Text, {
         key: `t${parts.length}`,
         color: hue,
+        ...fill ? { backgroundColor: fill } : {},
         ...mark
       }, chars.slice(at, end).join("")));
       at = end;
@@ -12236,14 +12522,22 @@ var piePicture = (el, style, pie, key) => {
     return null;
   const side = 2 * pie.radius * PIE_ROW_PX;
   const rgba = remember(pictures, `${side}:${pie.bounds}:${colors}`, () => base64(pieRgba(pie.bounds, colors, side)), 8);
+  const legendGap = 4;
+  const legendWidth = pie.legend.length > 0 ? 3 + Math.max(...pie.legend.map(width)) : 0;
+  const chartWidth = 4 * pie.radius + (legendWidth > 0 ? legendGap + legendWidth : 0);
+  const titlePad = pie.title ? Math.max(0, Math.floor((chartWidth - width(pie.title)) / 2)) : 0;
   const { Box, Text } = el;
   return /* @__PURE__ */ h(Box, {
     key,
     flexDirection: "column",
-    paddingLeft: 2
-  }, pie.title ? /* @__PURE__ */ h(Text, {
+    paddingLeft: 4,
+    paddingY: 1
+  }, pie.title ? /* @__PURE__ */ h(Box, {
+    marginBottom: 1,
+    paddingLeft: titlePad
+  }, /* @__PURE__ */ h(Text, {
     color: style.theme.diagramText
-  }, pie.title) : null, /* @__PURE__ */ h(Box, {
+  }, pie.title)) : null, /* @__PURE__ */ h(Box, {
     flexDirection: "row"
   }, /* @__PURE__ */ h(Image, {
     source: { rgba, width: side, height: side },
@@ -12252,7 +12546,7 @@ var piePicture = (el, style, pie, key) => {
     alt: "pie chart"
   }), /* @__PURE__ */ h(Box, {
     flexDirection: "column",
-    paddingLeft: 3,
+    paddingLeft: legendGap,
     marginTop: Math.floor((2 * pie.radius - pie.legend.length) / 2)
   }, pie.legend.map((line, i) => /* @__PURE__ */ h(Text, {
     key: `l${i}`,
@@ -12263,7 +12557,7 @@ var piePicture = (el, style, pie, key) => {
 };
 var chartHues = ({ grid, colors }) => colors.map((row, r) => row.map((color, c) => color ?? (grid[r][c] === "·" ? { dim: true } : undefined)));
 var chartElement = (el, style, art, block, key) => (art.pie && style.images && !block.isOpen && !mirrored(style) && !hasRtl(art.text) ? piePicture(el, style, art.pie, key) : null) ?? boxArt(el, style, art.text, key, inlineMarks(block.lines.join(`
-`)), art.slices, art.series);
+`)), art.slices, art.series, art.backs);
 var capNote = (source) => {
   const lines = source.split(`
 `).length;
@@ -12280,7 +12574,7 @@ var drawnArt = (el, style, blocks, columns) => {
 `);
       let narrowest = Infinity;
       for (const max of [Infinity, 24, 12]) {
-        const art = mermaidArt(max === Infinity ? source : shortenEdgeLabels(source, max), style.mermaidAscii, columns, pieColors, cellAspect(style));
+        const art = mermaidArt(max === Infinity ? source : shortenEdgeLabels(source, max), style.mermaidAscii, columns, pieColors, cellAspect(style), style.octants === true);
         const wide = art === null ? Infinity : artWidth(art.text);
         narrowest = Math.min(narrowest, wide);
         if (art === null || wide > columns - 2)
@@ -12347,9 +12641,9 @@ function renderUserLines(text, style, columns, time) {
   const tree = renderUserPrompt(EL, style, text, safeCols, time);
   return renderNode(tree, safeCols);
 }
-function renderDiffLines(output, style, columns, id = "diff") {
+function renderDiffLines(output, style, columns, id = "diff", bare = false) {
   const safeCols = Math.max(24, columns);
-  const tree = renderDiffCard(EL, style, output, () => null, id, safeCols);
+  const tree = renderDiffCard(EL, style, output, () => null, id, safeCols, bare);
   if (!tree)
     return null;
   return renderNode(tree, safeCols);
@@ -12366,9 +12660,6 @@ function renderToolRowLines(row, style, columns) {
   return renderNode(tree, safeCols);
 }
 
-// src/setup-modal.ts
-import { Key, matchesKey, visibleWidth as visibleWidth2 } from "@earendil-works/pi-tui";
-
 // src/core/help.ts
 var HINT = [
   "Replies in this session are drawn by the prismantis mod, which runs inside Claude Code and is not a command or tool to call: when the user asks to show something with prismantis, write it as markdown in the reply.",
@@ -12381,7 +12672,7 @@ var HINT = [
 var setupSteps = (themes) => [
   { name: "theme", key: "theme", title: "Theme", note: "Each theme draws the same line. `random` picks a new dark one each time the mod loads.", options: themes, sample: "**Bold**, `inline code`, 250ms and ~/src/app.ts." },
   { name: "prompts", key: "promptStyle", title: "Your prompts", note: "How what you type draws in the transcript. `bubble` puts it on the right like a chat app, under `You ⬤`, and Claude's replies in a bubble of their own. `framed` draws it the same way with no fill. The other styles keep Claude's replies as they were. `off` keeps Claude Code's own look.", options: ["bubble", "framed", "wide", "bar", "chevron", "off"], sample: "" },
-  { name: "replies", key: "replyStyle", title: "Claude's replies", note: "How Claude's replies draw in the transcript. `auto` draws them as `bubble` while your prompts are a `bubble`, so the transcript reads as a chat, and as `off` with any other prompt style. `bubble` puts each one under `⬤ Claude` in a rounded frame of Claude's orange on a fill a step off the background, `solid` fills it to the edge with no frame, `framed` keeps the frame with no fill. A reply that calls tools between its sentences draws one bubble per block of text. `off` keeps a dot before the first line.", options: ["auto", "bubble", "solid", "framed", "off"], sample: "" },
+  { name: "replies", key: "replyStyle", title: "Claude's replies", note: "How Claude's replies draw in the transcript. `auto` draws them as `bubble` while your prompts are a `bubble`, so the transcript reads as a chat, and as `off` with any other prompt style. `bubble` puts each one under `⬤ Claude` in a rounded frame of Claude's orange on a fill a step off the background, `bleed` extends that fill across the border cells too, `solid` fills it to the edge with no frame, `framed` keeps the frame with no fill. A reply that calls tools between its sentences draws one bubble per block of text. `off` keeps a dot before the first line.", options: ["auto", "bubble", "bleed", "solid", "framed", "off"], sample: "" },
   { name: "tables", key: "tableStyle", title: "Tables", note: "How markdown tables draw.", options: ["box", "rules", "grid", "minimal"], sample: `| Item | Qty |
 |:-----|----:|
 | Apples | 3 |
@@ -12519,16 +12810,17 @@ var CORE_KEYS = new Set([
   "clock",
   "pieStyle"
 ]);
-function getSteps() {
+function getSteps(host) {
   const all = setupSteps(ALL_THEMES);
-  return all.filter((s) => CORE_KEYS.has(s.key)).map((s) => ({
+  const label = `${host.name}'s`;
+  return all.filter((s) => CORE_KEYS.has(s.key) && !host.excludeKeys?.[s.key]).map((s) => ({
     ...s,
-    title: s.title.replace(/Claude's/g, "Pi's"),
-    note: s.note.replace(/Claude Code's/g, "Pi's").replace(/Claude's/g, "Pi's").replace(/Claude/g, "Pi")
+    title: s.title.replace(/Claude's/g, label),
+    note: (host.rewriteNote ?? ((_key, note) => note))(s.key, s.note.replace(/Claude Code's/g, label).replace(/Claude's/g, label).replace(/Claude/g, host.name))
   }));
 }
 function padRightVisible(line, target) {
-  const w = visibleWidth2(line);
+  const w = visibleWidth(line);
   if (w >= target)
     return line;
   return line + " ".repeat(target - w);
@@ -12553,12 +12845,13 @@ function wrapPlain(text, maxW) {
     lines.push(cur);
   return lines;
 }
-function renderPreviewLines(step, value, config, cwd, previewCols) {
+function renderPreviewLines(step, value, config, cwd, previewCols, host) {
   const previewConfig = {
     ...config,
     [step.key]: value
   };
-  const { style } = buildStyle(previewConfig, cwd);
+  const built = buildStyle(previewConfig, cwd).style;
+  const style = host.adjustStyle ? host.adjustStyle(built) : built;
   const cols = Math.max(28, previewCols);
   if (step.key === "theme") {
     return renderAssistantLines(THEME_PREVIEW2, style, cols);
@@ -12595,8 +12888,9 @@ function renderPreviewLines(step, value, config, cwd, previewCols) {
   }
   return renderAssistantLines(`Preview for **${step.key}**: \`${value}\``, style, cols);
 }
-async function openSetupModal(ctx, config, cwd, onApply, initialStepArg) {
-  const steps = getSteps();
+async function openSetupModal(ctx, config, cwd, onApply, host, initialStepArg) {
+  const steps = getSteps(host);
+  const key = host.matchKey;
   if (steps.length === 0)
     return;
   let stepIdx = 0;
@@ -12618,31 +12912,31 @@ async function openSetupModal(ctx, config, cwd, onApply, initialStepArg) {
       handleInput(data) {
         const step = steps[stepIdx];
         const count = step.options.length;
-        if (matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c")) || data === "q") {
+        if (key(data, "escape") || key(data, "ctrl+c") || data === "q") {
           done();
           return;
         }
-        if (matchesKey(data, Key.up) || data === "k") {
+        if (key(data, "up") || data === "k") {
           optionIdx = (optionIdx - 1 + count) % count;
           tui.requestRender();
           return;
         }
-        if (matchesKey(data, Key.down) || data === "j") {
+        if (key(data, "down") || data === "j") {
           optionIdx = (optionIdx + 1) % count;
           tui.requestRender();
           return;
         }
-        if (matchesKey(data, Key.right) || matchesKey(data, Key.tab) || data === "l") {
+        if (key(data, "right") || key(data, "tab") || data === "l") {
           selectStep(stepIdx + 1);
           tui.requestRender();
           return;
         }
-        if (matchesKey(data, Key.left) || matchesKey(data, Key.shift("tab")) || data === "h") {
+        if (key(data, "left") || key(data, "shift+tab") || data === "h") {
           selectStep(stepIdx - 1);
           tui.requestRender();
           return;
         }
-        if (matchesKey(data, Key.enter) || data === " ") {
+        if (key(data, "enter") || data === " ") {
           const chosen = step.options[optionIdx];
           config[step.key] = chosen;
           saveConfig(config);
@@ -12713,7 +13007,7 @@ async function openSetupModal(ctx, config, cwd, onApply, initialStepArg) {
           leftLines.push(`${mutedEsc}(${optionIdx + 1}/${step.options.length})\x1B[0m`);
         }
         const previewHeader = `${accentEsc}\x1B[1m${optionIdx + 1}. ${focusedVal}\x1B[0m`;
-        const previewBody = renderPreviewLines(step, focusedVal, config, cwd, rightW);
+        const previewBody = renderPreviewLines(step, focusedVal, config, cwd, rightW, host);
         const rightLines = [previewHeader, "", ...previewBody];
         const bodyRows = Math.max(leftLines.length, rightLines.length, 6);
         for (let r = 0;r < bodyRows; r++) {
@@ -12727,17 +13021,18 @@ async function openSetupModal(ctx, config, cwd, onApply, initialStepArg) {
       },
       invalidate() {}
     };
-  }, {
-    overlay: true,
-    overlayOptions: {
-      width: "92%",
-      maxHeight: "90%",
-      anchor: "center"
-    }
-  });
+  }, host.customOptions);
 }
 
 // src/extension.ts
+var PI_SETUP_HOST = {
+  name: "Pi",
+  matchKey: (data, key) => matchesKey(data, key),
+  customOptions: {
+    overlay: true,
+    overlayOptions: { width: "92%", maxHeight: "90%", anchor: "center" }
+  }
+};
 var SENTINEL_PREFIX = "\x00PRISMANTIS:";
 var SENTINEL_SUFFIX = "\x00";
 var ORIG_RENDER_SYM = Symbol.for("pi.prismantis.origMarkdownRender");
@@ -12787,7 +13082,7 @@ function installMarkdownPatch() {
           out.push(" ".repeat(width));
         for (const l of lines) {
           const withLeft = leftMargin + l;
-          const pad = Math.max(0, width - visibleWidth3(withLeft));
+          const pad = Math.max(0, width - visibleWidth2(withLeft));
           out.push(withLeft + " ".repeat(pad));
         }
         for (let i = 0;i < paddingY; i++)
@@ -12803,79 +13098,38 @@ function installMarkdownPatch() {
     return origRender.call(this, width);
   };
 }
-var SETTING_CHOICES = {
-  theme: ALL_THEMES,
-  headingStyle: ["underline", "bold", "uppercase", "banner"],
-  tableStyle: ["box", "rules", "grid", "minimal"],
-  tableLayout: ["classic", "auto", "compact", "stacked"],
-  codeStyle: ["plain", "framed", "filled", "card"],
-  diffStyle: ["card", "full", "marks", "bar"],
-  promptStyle: ["framed", "bubble", "wide", "bar", "chevron", "off"],
-  replyStyle: ["off", "auto", "bubble", "solid", "framed"],
-  listMarker: ["dots", "dash"],
-  taskStyle: ["checks", "ticks", "box", "progress"],
-  clock: ["off", "24h", "12h"],
-  toolStyle: ["chat", "tree-dim", "tree-bold", "classic"],
-  toolOutput: ["quiet", "full", "rows"],
-  pieStyle: ["round", "bars"],
-  mermaid: [true, false],
-  highlightNumbers: [true, false],
-  highlightPaths: [true, false],
-  statusMatrix: ["color", "summary", "group", "off"],
-  testMatrix: ["report", "off"],
-  benchTable: ["trend", "color", "off"],
-  schemaTable: ["full", "types", "keys", "off"],
-  compareTable: ["full", "rank", "pick", "off"],
-  apiTable: ["full", "verbs", "auth", "off"],
-  kvTable: ["full", "sources", "overrides", "off"],
-  groupTable: ["full", "count", "merge", "off"],
-  latex: [false, true]
-};
-var DEMO_MARKDOWN = `# Pimantis
-
-**Status:** Rendered 3 views in 14 ms, latency down 18% to 45 ms. Config at ~/.pi/agent/pimantis.json.
-
-> [!TIP]
-> Switch themes live with \`/pimantis theme tokyo-night\` or \`/pimantis theme terminal\` to follow Noctalia's dynamic light and dark palette.
-
-## Latency & throughput
-
-| Hour (UTC) | p95 (ms) | RPS | Result |
-| :--- | ---: | ---: | :--- |
-| 11:00 | 45 | 432 | ✓ |
-| 12:00 | 47 | 431 | ✓ |
-| 13:00 | 46 | 430 | ✓ |
-| 14:00 | 2029 | 429 | failed |
-
-\`\`\`mermaid
-xychart-beta
-    title "p95 latency (ms) by hour"
-    x-axis ["11:00", "12:00", "13:00", "14:00"]
-    bar [45, 47, 46, 2029]
-\`\`\`
-
-## Pipeline
-
-\`\`\`mermaid
-graph LR
-  Prompt --> Parse --> Draw --> Screen
-\`\`\`
-
-## Follow-up checklist
-
-- [x] Tables, charts, and diagrams drawn in the terminal
-- [x] Noctalia dynamic light and dark theming with terminal fallback
-- [ ] Run \`/pimantis setup\` to customize every style option
-
-\`\`\`typescript
-export async function connectWithRetry(maxAttempts = 5) {
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const delay = Math.min(2000, 100 * 2 ** attempt)
-    await new Promise((r) => setTimeout(r, delay))
+function parsePiDiffToPatch(diff) {
+  const hunks = [];
+  let current = null;
+  for (const raw of diff.split(`
+`)) {
+    if (/^\s*\.\.\.\s*$/.test(raw)) {
+      current = null;
+      continue;
+    }
+    const m = /^([ +-])\s*(\d+) (.*)$/.exec(raw);
+    if (!m)
+      continue;
+    const sign = m[1];
+    const num = Number(m[2]);
+    const body = m[3];
+    if (!current) {
+      current = { oldStart: num, newStart: num, lines: [], seenOld: sign !== "+", seenNew: sign !== "-" };
+      hunks.push(current);
+    } else {
+      if (!current.seenOld && sign !== "+") {
+        current.oldStart = num;
+        current.seenOld = true;
+      }
+      if (!current.seenNew && sign !== "-") {
+        current.newStart = num;
+        current.seenNew = true;
+      }
+    }
+    current.lines.push(`${sign}${body}`);
   }
+  return hunks.length > 0 ? hunks.map(({ oldStart, newStart, lines }) => ({ oldStart, newStart, lines })) : null;
 }
-\`\`\`
-`;
 function piThemeNameFor(prismantisTheme, noctaliaMode) {
   if (prismantisTheme === "terminal") {
     if (noctaliaMode)
@@ -12886,6 +13140,7 @@ function piThemeNameFor(prismantisTheme, noctaliaMode) {
 }
 function prismantisExtension(pi) {
   installMarkdownPatch();
+  setCellDimensionsProvider(getCellDimensions2);
   let config = loadConfig();
   let cwd = process.cwd();
   let built = buildStyle(config, cwd);
@@ -12904,6 +13159,7 @@ function prismantisExtension(pi) {
       ctx.ui.setTheme(target);
     }
   };
+  let latestCtx;
   const watchedFiles = [
     process.env.PI_PRISMANTIS_NOCTALIA_CACHE || join4(homedir3(), ".cache", "noctalia", "prismantis-colors.json"),
     process.env.PI_PRISMANTIS_NOCTALIA_COLORS || join4(homedir3(), ".config", "noctalia", "colors.json")
@@ -12911,18 +13167,23 @@ function prismantisExtension(pi) {
   for (const file of watchedFiles) {
     if (existsSync3(file)) {
       watchFile(file, { interval: 800 }, () => {
-        if (config.theme === "terminal")
+        if (config.theme === "terminal") {
           rebuildStyle();
+          if (latestCtx)
+            syncPiTheme(latestCtx);
+        }
       });
     }
   }
   pi.on("session_start", (_event, ctx) => {
+    latestCtx = ctx;
     cwd = ctx.cwd || process.cwd();
     config = loadConfig();
     rebuildStyle();
     syncPiTheme(ctx);
   });
   pi.on("session_shutdown", () => {
+    latestCtx = undefined;
     for (const file of watchedFiles) {
       try {
         unwatchFile(file);
@@ -12932,8 +13193,15 @@ function prismantisExtension(pi) {
   pi.registerMarkdownTransformer((markdown, ctx) => {
     if (!config.enabled)
       return markdown;
-    if (ctx.messageType === "assistant-thinking")
-      return markdown;
+    if (ctx.messageType === "assistant-thinking") {
+      if (!markdown || !markdown.trim())
+        return markdown;
+      const cols = Math.max(24, ctx.availableWidth || 80);
+      const accent = fgCode(currentStyle.theme.accent ?? currentStyle.theme.heading);
+      const body = fgCode(currentStyle.theme.quote ?? currentStyle.theme.codeComment);
+      const styled = `${accent}\x1B[3mThinking:\x1B[0m ${body}\x1B[3m${markdown.trim()}\x1B[0m`;
+      return storeRendered(wrapTextWithAnsi(styled, cols));
+    }
     if (!markdown || !markdown.trim())
       return markdown;
     try {
@@ -12953,6 +13221,73 @@ function prismantisExtension(pi) {
     }
     return markdown;
   }, { messageTypes: ["user", "assistant", "assistant-thinking"] });
+  function frameToolBox(title, path, bodyLines, style, width, bgAnsi = "") {
+    const w = Math.max(16, width);
+    const inner = Math.max(1, w - 4);
+    const reset = "\x1B[0m";
+    const restoreBg = bgAnsi ? `${reset}${bgAnsi}` : reset;
+    const withBg = (s) => bgAnsi ? `${bgAnsi}${s.replace(/\x1b\[(?:0|49)m/g, (m) => m + bgAnsi)}${reset}` : s;
+    const border = fgCode(style.theme.replyBorder ?? style.theme.rule ?? style.theme.codeComment);
+    const accent = fgCode(style.theme.accent ?? style.theme.heading);
+    const muted = fgCode(style.theme.quote ?? style.theme.codeComment);
+    const maxPath = Math.max(0, w - 7 - visibleWidth2(title));
+    const shownPath = path.length > maxPath && maxPath > 1 ? `…${path.slice(-(maxPath - 1))}` : path;
+    const label = `${accent}${title}${restoreBg}${shownPath ? ` ${muted}${shownPath}${restoreBg}` : ""}`;
+    const dashCount = Math.max(1, w - 5 - visibleWidth2(label));
+    const out = [withBg(`${border}╭─ ${restoreBg}${label}${border} ${"─".repeat(dashCount)}╮${reset}`)];
+    for (const line of bodyLines) {
+      const pad = Math.max(0, inner - visibleWidth2(line));
+      out.push(withBg(`${border}│${restoreBg} ${line}${restoreBg}${" ".repeat(pad)} ${border}│${reset}`));
+    }
+    out.push(withBg(`${border}╰${"─".repeat(Math.max(0, w - 2))}╯${reset}`));
+    return out;
+  }
+  pi.registerToolRenderer((toolName, next) => {
+    if (!config.enabled || !config.editDiff || toolName !== "edit")
+      return next();
+    const fallback = next();
+    return {
+      ...fallback,
+      renderShell: "self",
+      renderCall() {
+        return { render: () => [], invalidate() {} };
+      },
+      renderResult(result, opts, theme, context) {
+        const filePath = String(context.args?.path ?? "");
+        const bgAnsi = theme.getBgAnsi(opts.isPartial ? "toolPendingBg" : "toolSuccessBg");
+        if (opts.isPartial) {
+          return {
+            render(width) {
+              return frameToolBox("✎ Edit", filePath, [], currentStyle, width, bgAnsi);
+            },
+            invalidate() {}
+          };
+        }
+        if (context.isError) {
+          return fallback?.renderResult?.(result, opts, theme, context);
+        }
+        const diff = result.details?.diff;
+        const structuredPatch = typeof diff === "string" ? parsePiDiffToPatch(diff) : null;
+        if (!structuredPatch) {
+          return fallback?.renderResult?.(result, opts, theme, context);
+        }
+        const fallbackComp = fallback?.renderResult?.(result, opts, theme, context);
+        return {
+          render(width) {
+            const inner = Math.max(24, width - 4);
+            const diffStyle = { ...currentStyle, diffStyle: "full" };
+            const lines = renderDiffLines({ filePath, structuredPatch }, diffStyle, inner, context.toolCallId, true);
+            if (!lines)
+              return fallbackComp?.render(width) ?? [];
+            return frameToolBox("✎ Edit", filePath, lines, currentStyle, width, bgAnsi);
+          },
+          invalidate() {
+            fallbackComp?.invalidate();
+          }
+        };
+      }
+    };
+  });
   pi.registerMessageRenderer("prismantis-demo", (message, _opts, _theme) => {
     const content = typeof message.content === "string" ? message.content : DEMO_MARKDOWN;
     return {
@@ -12966,29 +13301,7 @@ function prismantisExtension(pi) {
   });
   const commandSpec = {
     description: "Configure Pimantis UI look, themes, Noctalia sync, and demo",
-    getArgumentCompletions(prefix) {
-      const parts = prefix.trimStart().split(/\s+/);
-      const subs = ["setup", "demo", "theme", "set", "status", "on", "off", "reset"];
-      if (parts.length <= 1) {
-        return subs.filter((s) => s.startsWith(parts[0] ?? "")).map((s) => ({ value: s, label: s }));
-      }
-      if (parts[0] === "theme") {
-        const q = parts[1] ?? "";
-        return ALL_THEMES.filter((t) => t.startsWith(q)).map((t) => ({ value: `theme ${t}`, label: t }));
-      }
-      if (parts[0] === "set") {
-        const key = parts[1] ?? "";
-        if (parts.length === 2) {
-          return Object.keys(SETTING_CHOICES).filter((k) => k.startsWith(key)).map((k) => ({ value: `set ${k} `, label: k }));
-        }
-        const choices = SETTING_CHOICES[key];
-        if (choices) {
-          const valPrefix = parts[2] ?? "";
-          return choices.map(String).filter((v) => v.startsWith(valPrefix)).map((v) => ({ value: `set ${key} ${v}`, label: v }));
-        }
-      }
-      return null;
-    },
+    getArgumentCompletions: pimantisCompletions,
     async handler(args, ctx) {
       const tokens = args.trim().split(/\s+/).filter(Boolean);
       const sub = (tokens[0] ?? "status").toLowerCase();
@@ -13070,7 +13383,7 @@ function prismantisExtension(pi) {
           config = next;
           rebuildStyle();
           syncPiTheme(ctx);
-        }, tokens[1]);
+        }, PI_SETUP_HOST, tokens[1]);
         return;
       }
       const noc = built.noctalia ? `${built.noctalia.source} (${built.noctalia.mode})` : "preset";
@@ -13083,5 +13396,5 @@ export {
   prismantisExtension as default
 };
 
-//# debugId=30172283553B3EEE64756E2164756E21
+//# debugId=634D182C133F497A64756E2164756E21
 //# sourceMappingURL=pimantis.js.map

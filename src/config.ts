@@ -22,11 +22,12 @@ export interface PrismantisConfig {
   taskStyle: 'checks' | 'ticks' | 'box' | 'progress'
   listMarker: 'dots' | 'dash'
   promptStyle: 'bubble' | 'framed' | 'wide' | 'bar' | 'chevron' | 'off'
-  replyStyle: 'auto' | 'bubble' | 'solid' | 'framed' | 'off'
+  replyStyle: 'auto' | 'bubble' | 'bleed' | 'solid' | 'framed' | 'off'
   bubbleLabels: 'large' | 'small' | 'off'
   clock: 'off' | '24h' | '12h'
   toolStyle: 'chat' | 'tree-dim' | 'tree-bold' | 'classic'
   toolOutput: 'full' | 'quiet' | 'rows'
+  editDiff: boolean
   diffStyle: 'card' | 'full' | 'marks' | 'bar'
   codeStyle: 'plain' | 'framed' | 'filled' | 'card'
   pieStyle: 'round' | 'bars'
@@ -63,6 +64,7 @@ export const DEFAULT_CONFIG: PrismantisConfig = {
   clock: 'off',
   toolStyle: 'chat',
   toolOutput: 'quiet',
+  editDiff: true,
   diffStyle: 'card',
   codeStyle: 'plain',
   pieStyle: 'round',
@@ -78,7 +80,15 @@ export const DEFAULT_CONFIG: PrismantisConfig = {
 
 export const ALL_THEMES: readonly string[] = ['terminal', ...PRESET_NAMES]
 
+// Hosts other than Pi (OMP) point the config at their own agent directory.
+let agentDirOverride: string | undefined
+
+export function setAgentDirOverride(dir: string | undefined): void {
+  agentDirOverride = dir
+}
+
 export function getAgentDir(env = process.env, home = homedir()): string {
+  if (agentDirOverride) return agentDirOverride
   const configured = env.PI_CODING_AGENT_DIR
   if (!configured) return join(home, '.pi', 'agent')
   if (configured === '~') return home
@@ -134,6 +144,7 @@ export function buildStyle(config: PrismantisConfig, cwd = process.cwd(), env = 
           theme: { ...ANSI_FALLBACK_THEME },
           background: undefined,
           images,
+          octants: images,
           cwd,
           home,
         },
@@ -152,6 +163,7 @@ export function buildStyle(config: PrismantisConfig, cwd = process.cwd(), env = 
         ...style,
         background: noctalia.background ?? style.background,
         images,
+        octants: images,
         cwd,
         home,
       },
@@ -164,6 +176,7 @@ export function buildStyle(config: PrismantisConfig, cwd = process.cwd(), env = 
     style: {
       ...style,
       images,
+      octants: images,
       cwd,
       home,
     },

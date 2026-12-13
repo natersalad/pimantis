@@ -1,10 +1,38 @@
-import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
-import { Key, matchesKey, visibleWidth } from '@earendil-works/pi-tui'
-import { fgCode, bgCode } from './ansi-layout'
+import { fgCode, bgCode, visibleWidth } from './ansi-layout'
 import { ALL_THEMES, buildStyle, saveConfig, type PrismantisConfig } from './config'
 import { setupSteps, type SetupStep } from './core/help'
 import { renderAssistantLines, renderDiffLines, renderToolRowLines, renderUserLines } from './renderer'
 import type { Style } from './core/theme'
+
+/** Keys the setup overlay reacts to, named as Pi's `matchesKey` and OMP's key ids spell them. */
+export type SetupKey = 'escape' | 'ctrl+c' | 'up' | 'down' | 'right' | 'left' | 'tab' | 'shift+tab' | 'enter'
+
+/** What differs between hosts: their name, key decoding, overlay options and settings they cannot honor. */
+export interface SetupHost {
+  name: string
+  matchKey(data: string, key: SetupKey): boolean
+  customOptions: Record<string, unknown>
+  excludeKeys?: Readonly<Record<string, true>>
+  /** The host's adjustments to the drawn style (OMP: no Kitty pictures, replies labelled OMP), so previews match the transcript. */
+  adjustStyle?: (style: Style) => Style
+  /** The host's rewording of a step's note, where it draws that setting differently. */
+  rewriteNote?: (key: string, note: string) => string
+}
+
+type SetupView = {
+  handleInput(data: string): void
+  render(width: number): string[]
+  invalidate(): void
+}
+
+export interface SetupContext {
+  ui: {
+    custom<T>(
+      factory: (ui: { requestRender(): void }, theme: unknown, keybindings: unknown, done: (result: T) => void) => SetupView,
+      options?: Record<string, unknown>,
+    ): Promise<T>
+  }
+}
 
 const SETUP_EDIT = {
   filePath: 'src/config.ts',
@@ -53,17 +81,21 @@ const CORE_KEYS = new Set<string>([
   'pieStyle',
 ])
 
-function getSteps(): SetupStep[] {
+function getSteps(host: SetupHost): SetupStep[] {
   const all = setupSteps(ALL_THEMES)
+  const label = `${host.name}'s`
   return all
-    .filter((s) => CORE_KEYS.has(s.key))
+    .filter((s) => CORE_KEYS.has(s.key) && !host.excludeKeys?.[s.key])
     .map((s) => ({
       ...s,
-      title: s.title.replace(/Claude's/g, "Pi's"),
-      note: s.note
-        .replace(/Claude Code's/g, "Pi's")
-        .replace(/Claude's/g, "Pi's")
-        .replace(/Claude/g, 'Pi'),
+      title: s.title.replace(/Claude's/g, label),
+      note: (host.rewriteNote ?? ((_key: string, note: string) => note))(
+        s.key,
+        s.note
+          .replace(/Claude Code's/g, label)
+          .replace(/Claude's/g, label)
+          .replace(/Claude/g, host.name),
+      ),
     }))
 }
 
@@ -98,12 +130,14 @@ function renderPreviewLines(
   config: PrismantisConfig,
   cwd: string,
   previewCols: number,
+  host: SetupHost,
 ): string[] {
   const previewConfig: PrismantisConfig = {
     ...config,
     [step.key]: value,
   }
-  const { style } = buildStyle(previewConfig, cwd)
+  const built = buildStyle(previewConfig, cwd).style
+  const style = host.adjustStyle ? host.adjustStyle(built) : built
   const cols = Math.max(28, previewCols)
 
   if (step.key === 'theme') {
@@ -143,13 +177,15 @@ function renderPreviewLines(
 }
 
 export async function openSetupModal(
-  ctx: ExtensionContext,
+  ctx: SetupContext,
   config: PrismantisConfig,
   cwd: string,
   onApply: (next: PrismantisConfig) => void,
+  host: SetupHost,
   initialStepArg?: string,
 ): Promise<void> {
-  const steps = getSteps()
+  const steps = getSteps(host)
+  const key = host.matchKey
   if (steps.length === 0) return
 
   let stepIdx = 0
@@ -177,31 +213,31 @@ export async function openSetupModal(
           const step = steps[stepIdx]!
           const count = step.options.length
 
-          if (matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl('c')) || data === 'q') {
+          if (key(data, 'escape') || key(data, 'ctrl+c') || data === 'q') {
             done()
             return
           }
-          if (matchesKey(data, Key.up) || data === 'k') {
+          if (key(data, 'up') || data === 'k') {
             optionIdx = (optionIdx - 1 + count) % count
             tui.requestRender()
             return
           }
-          if (matchesKey(data, Key.down) || data === 'j') {
+          if (key(data, 'down') || data === 'j') {
             optionIdx = (optionIdx + 1) % count
             tui.requestRender()
             return
           }
-          if (matchesKey(data, Key.right) || matchesKey(data, Key.tab) || data === 'l') {
+          if (key(data, 'right') || key(data, 'tab') || data === 'l') {
             selectStep(stepIdx + 1)
             tui.requestRender()
             return
           }
-          if (matchesKey(data, Key.left) || matchesKey(data, Key.shift('tab')) || data === 'h') {
+          if (key(data, 'left') || key(data, 'shift+tab') || data === 'h') {
             selectStep(stepIdx - 1)
             tui.requestRender()
             return
           }
-          if (matchesKey(data, Key.enter) || data === ' ') {
+          if (key(data, 'enter') || data === ' ') {
             const chosen = step.options[optionIdx]!
             config[step.key] = chosen
             saveConfig(config)
@@ -300,7 +336,7 @@ export async function openSetupModal(
 
           // Right side: numbered option label + live Prismantis preview
           const previewHeader = `${accentEsc}\x1b[1m${optionIdx + 1}. ${focusedVal}\x1b[0m`
-          const previewBody = renderPreviewLines(step, focusedVal, config, cwd, rightW)
+          const previewBody = renderPreviewLines(step, focusedVal, config, cwd, rightW, host)
           const rightLines = [previewHeader, '', ...previewBody]
 
           const bodyRows = Math.max(leftLines.length, rightLines.length, 6)
@@ -318,13 +354,6 @@ export async function openSetupModal(
         invalidate() {},
       }
     },
-    {
-      overlay: true,
-      overlayOptions: {
-        width: '92%',
-        maxHeight: '90%',
-        anchor: 'center',
-      },
-    },
+    host.customOptions,
   )
 }

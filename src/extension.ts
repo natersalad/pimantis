@@ -2,7 +2,7 @@ import { existsSync, unwatchFile, watchFile } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
-import { Markdown, visibleWidth } from '@earendil-works/pi-tui'
+import { getCellDimensions, Markdown, matchesKey, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui'
 import {
   ALL_THEMES,
   buildStyle,
@@ -11,9 +11,20 @@ import {
   saveConfig,
   type PrismantisConfig,
 } from './config'
-import { renderAssistantLines, renderUserLines } from './renderer'
-import { openSetupModal } from './setup-modal'
+import { fgCode, setCellDimensionsProvider } from './ansi-layout'
+import { DEMO_MARKDOWN, pimantisCompletions, SETTING_CHOICES } from './commands'
+import { renderAssistantLines, renderDiffLines, renderUserLines } from './renderer'
+import { openSetupModal, type SetupHost } from './setup-modal'
 import type { Style } from './core/theme'
+
+const PI_SETUP_HOST: SetupHost = {
+  name: 'Pi',
+  matchKey: (data, key) => matchesKey(data, key as Parameters<typeof matchesKey>[1]),
+  customOptions: {
+    overlay: true,
+    overlayOptions: { width: '92%', maxHeight: '90%', anchor: 'center' },
+  },
+}
 
 const SENTINEL_PREFIX = '\u0000PRISMANTIS:'
 const SENTINEL_SUFFIX = '\u0000'
@@ -95,80 +106,36 @@ function installMarkdownPatch(): void {
   }
 }
 
-const SETTING_CHOICES: Record<string, readonly (string | boolean)[]> = {
-  theme: ALL_THEMES,
-  headingStyle: ['underline', 'bold', 'uppercase', 'banner'],
-  tableStyle: ['box', 'rules', 'grid', 'minimal'],
-  tableLayout: ['classic', 'auto', 'compact', 'stacked'],
-  codeStyle: ['plain', 'framed', 'filled', 'card'],
-  diffStyle: ['card', 'full', 'marks', 'bar'],
-  promptStyle: ['framed', 'bubble', 'wide', 'bar', 'chevron', 'off'],
-  replyStyle: ['off', 'auto', 'bubble', 'solid', 'framed'],
-  listMarker: ['dots', 'dash'],
-  taskStyle: ['checks', 'ticks', 'box', 'progress'],
-  clock: ['off', '24h', '12h'],
-  toolStyle: ['chat', 'tree-dim', 'tree-bold', 'classic'],
-  toolOutput: ['quiet', 'full', 'rows'],
-  pieStyle: ['round', 'bars'],
-  mermaid: [true, false],
-  highlightNumbers: [true, false],
-  highlightPaths: [true, false],
-  statusMatrix: ['color', 'summary', 'group', 'off'],
-  testMatrix: ['report', 'off'],
-  benchTable: ['trend', 'color', 'off'],
-  schemaTable: ['full', 'types', 'keys', 'off'],
-  compareTable: ['full', 'rank', 'pick', 'off'],
-  apiTable: ['full', 'verbs', 'auth', 'off'],
-  kvTable: ['full', 'sources', 'overrides', 'off'],
-  groupTable: ['full', 'count', 'merge', 'off'],
-  latex: [false, true],
-}
-
-const DEMO_MARKDOWN = `# Pimantis
-
-**Status:** Rendered 3 views in 14 ms, latency down 18% to 45 ms. Config at ~/.pi/agent/pimantis.json.
-
-> [!TIP]
-> Switch themes live with \`/pimantis theme tokyo-night\` or \`/pimantis theme terminal\` to follow Noctalia's dynamic light and dark palette.
-
-## Latency & throughput
-
-| Hour (UTC) | p95 (ms) | RPS | Result |
-| :--- | ---: | ---: | :--- |
-| 11:00 | 45 | 432 | ✓ |
-| 12:00 | 47 | 431 | ✓ |
-| 13:00 | 46 | 430 | ✓ |
-| 14:00 | 2029 | 429 | failed |
-
-\`\`\`mermaid
-xychart-beta
-    title "p95 latency (ms) by hour"
-    x-axis ["11:00", "12:00", "13:00", "14:00"]
-    bar [45, 47, 46, 2029]
-\`\`\`
-
-## Pipeline
-
-\`\`\`mermaid
-graph LR
-  Prompt --> Parse --> Draw --> Screen
-\`\`\`
-
-## Follow-up checklist
-
-- [x] Tables, charts, and diagrams drawn in the terminal
-- [x] Noctalia dynamic light and dark theming with terminal fallback
-- [ ] Run \`/pimantis setup\` to customize every style option
-
-\`\`\`typescript
-export async function connectWithRetry(maxAttempts = 5) {
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const delay = Math.min(2000, 100 * 2 ** attempt)
-    await new Promise((r) => setTimeout(r, delay))
+function parsePiDiffToPatch(diff: string): Array<{ oldStart: number; newStart: number; lines: string[] }> | null {
+  const hunks: Array<{ oldStart: number; newStart: number; lines: string[] }> = []
+  let current: { oldStart: number; newStart: number; lines: string[]; seenOld: boolean; seenNew: boolean } | null = null
+  for (const raw of diff.split('\n')) {
+    if (/^\s*\.\.\.\s*$/.test(raw)) {
+      current = null
+      continue
+    }
+    const m = /^([ +-])\s*(\d+) (.*)$/.exec(raw)
+    if (!m) continue
+    const sign = m[1]!
+    const num = Number(m[2])
+    const body = m[3]!
+    if (!current) {
+      current = { oldStart: num, newStart: num, lines: [], seenOld: sign !== '+', seenNew: sign !== '-' }
+      hunks.push(current)
+    } else {
+      if (!current.seenOld && sign !== '+') {
+        current.oldStart = num
+        current.seenOld = true
+      }
+      if (!current.seenNew && sign !== '-') {
+        current.newStart = num
+        current.seenNew = true
+      }
+    }
+    current.lines.push(`${sign}${body}`)
   }
+  return hunks.length > 0 ? hunks.map(({ oldStart, newStart, lines }) => ({ oldStart, newStart, lines })) : null
 }
-\`\`\`
-`
 
 function piThemeNameFor(prismantisTheme: string, noctaliaMode?: 'light' | 'dark'): string {
   if (prismantisTheme === 'terminal') {
@@ -180,6 +147,7 @@ function piThemeNameFor(prismantisTheme: string, noctaliaMode?: 'light' | 'dark'
 
 export default function prismantisExtension(pi: ExtensionAPI) {
   installMarkdownPatch()
+  setCellDimensionsProvider(getCellDimensions)
 
   let config: PrismantisConfig = loadConfig()
   let cwd = process.cwd()
@@ -201,6 +169,8 @@ export default function prismantisExtension(pi: ExtensionAPI) {
     }
   }
 
+  let latestCtx: ExtensionContext | undefined
+
   // Watch Noctalia color files for live wallpaper / light-dark updates
   const watchedFiles = [
     process.env.PI_PRISMANTIS_NOCTALIA_CACHE || join(homedir(), '.cache', 'noctalia', 'prismantis-colors.json'),
@@ -209,12 +179,16 @@ export default function prismantisExtension(pi: ExtensionAPI) {
   for (const file of watchedFiles) {
     if (existsSync(file)) {
       watchFile(file, { interval: 800 }, () => {
-        if (config.theme === 'terminal') rebuildStyle()
+        if (config.theme === 'terminal') {
+          rebuildStyle()
+          if (latestCtx) syncPiTheme(latestCtx)
+        }
       })
     }
   }
 
   pi.on('session_start', (_event, ctx) => {
+    latestCtx = ctx
     cwd = ctx.cwd || process.cwd()
     config = loadConfig()
     rebuildStyle()
@@ -222,6 +196,7 @@ export default function prismantisExtension(pi: ExtensionAPI) {
   })
 
   pi.on('session_shutdown', () => {
+    latestCtx = undefined
     for (const file of watchedFiles) {
       try {
         unwatchFile(file)
@@ -235,7 +210,14 @@ export default function prismantisExtension(pi: ExtensionAPI) {
   pi.registerMarkdownTransformer(
     (markdown, ctx) => {
       if (!config.enabled) return markdown
-      if (ctx.messageType === 'assistant-thinking') return markdown
+      if (ctx.messageType === 'assistant-thinking') {
+        if (!markdown || !markdown.trim()) return markdown
+        const cols = Math.max(24, ctx.availableWidth || 80)
+        const accent = fgCode(currentStyle.theme.accent ?? currentStyle.theme.heading)
+        const body = fgCode(currentStyle.theme.quote ?? currentStyle.theme.codeComment)
+        const styled = `${accent}\x1b[3mThinking:\x1b[0m ${body}\x1b[3m${markdown.trim()}\x1b[0m`
+        return storeRendered(wrapTextWithAnsi(styled, cols))
+      }
       if (!markdown || !markdown.trim()) return markdown
 
       try {
@@ -257,6 +239,81 @@ export default function prismantisExtension(pi: ExtensionAPI) {
     { messageTypes: ['user', 'assistant', 'assistant-thinking'] },
   )
 
+function frameToolBox(
+  title: string,
+  path: string,
+  bodyLines: string[],
+  style: Style,
+  width: number,
+  bgAnsi = '',
+): string[] {
+  const w = Math.max(16, width)
+  const inner = Math.max(1, w - 4)
+  const reset = '\x1b[0m'
+  const restoreBg = bgAnsi ? `${reset}${bgAnsi}` : reset
+  const withBg = (s: string) => (bgAnsi ? `${bgAnsi}${s.replace(/\x1b\[(?:0|49)m/g, (m) => m + bgAnsi)}${reset}` : s)
+  const border = fgCode(style.theme.replyBorder ?? style.theme.rule ?? style.theme.codeComment)
+  const accent = fgCode(style.theme.accent ?? style.theme.heading)
+  const muted = fgCode(style.theme.quote ?? style.theme.codeComment)
+  const maxPath = Math.max(0, w - 7 - visibleWidth(title))
+  const shownPath = path.length > maxPath && maxPath > 1 ? `…${path.slice(-(maxPath - 1))}` : path
+  const label = `${accent}${title}${restoreBg}${shownPath ? ` ${muted}${shownPath}${restoreBg}` : ''}`
+  const dashCount = Math.max(1, w - 5 - visibleWidth(label))
+  const out: string[] = [withBg(`${border}╭─ ${restoreBg}${label}${border} ${'─'.repeat(dashCount)}╮${reset}`)]
+  for (const line of bodyLines) {
+    const pad = Math.max(0, inner - visibleWidth(line))
+    out.push(withBg(`${border}│${restoreBg} ${line}${restoreBg}${' '.repeat(pad)} ${border}│${reset}`))
+  }
+  out.push(withBg(`${border}╰${'─'.repeat(Math.max(0, w - 2))}╯${reset}`))
+  return out
+}
+
+  // Render edit tool results in one full-width framed diff box
+  pi.registerToolRenderer((toolName, next) => {
+    if (!config.enabled || !config.editDiff || toolName !== 'edit') return next()
+    const fallback = next()
+    return {
+      ...fallback,
+      renderShell: 'self',
+      renderCall() {
+        return { render: () => [], invalidate() {} }
+      },
+      renderResult(result, opts, theme, context) {
+        const filePath = String((context.args as { path?: unknown } | undefined)?.path ?? '')
+        const bgAnsi = theme.getBgAnsi(opts.isPartial ? 'toolPendingBg' : 'toolSuccessBg')
+        if (opts.isPartial) {
+          return {
+            render(width: number) {
+              return frameToolBox('✎ Edit', filePath, [], currentStyle, width, bgAnsi)
+            },
+            invalidate() {},
+          }
+        }
+        if (context.isError) {
+          return fallback?.renderResult?.(result, opts, theme, context)
+        }
+        const diff = (result.details as { diff?: unknown } | undefined)?.diff
+        const structuredPatch = typeof diff === 'string' ? parsePiDiffToPatch(diff) : null
+        if (!structuredPatch) {
+          return fallback?.renderResult?.(result, opts, theme, context)
+        }
+        const fallbackComp = fallback?.renderResult?.(result, opts, theme, context)
+        return {
+          render(width: number) {
+            const inner = Math.max(24, width - 4)
+            const diffStyle: Style = { ...currentStyle, diffStyle: 'full' }
+            const lines = renderDiffLines({ filePath, structuredPatch }, diffStyle, inner, context.toolCallId, true)
+            if (!lines) return fallbackComp?.render(width) ?? []
+            return frameToolBox('✎ Edit', filePath, lines, currentStyle, width, bgAnsi)
+          },
+          invalidate() {
+            fallbackComp?.invalidate()
+          },
+        }
+      },
+    }
+  })
+
   // Register custom message renderer for /prismantis demo
   pi.registerMessageRenderer('prismantis-demo', (message, _opts, _theme) => {
     const content = typeof message.content === 'string' ? message.content : DEMO_MARKDOWN
@@ -273,36 +330,7 @@ export default function prismantisExtension(pi: ExtensionAPI) {
   // /pimantis command (primary) with /prismantis alias
   const commandSpec = {
     description: 'Configure Pimantis UI look, themes, Noctalia sync, and demo',
-    getArgumentCompletions(prefix: string) {
-      const parts = prefix.trimStart().split(/\s+/)
-      const subs = ['setup', 'demo', 'theme', 'set', 'status', 'on', 'off', 'reset']
-      if (parts.length <= 1) {
-        return subs
-          .filter((s) => s.startsWith(parts[0] ?? ''))
-          .map((s) => ({ value: s, label: s }))
-      }
-      if (parts[0] === 'theme') {
-        const q = parts[1] ?? ''
-        return ALL_THEMES.filter((t) => t.startsWith(q)).map((t) => ({ value: `theme ${t}`, label: t }))
-      }
-      if (parts[0] === 'set') {
-        const key = parts[1] ?? ''
-        if (parts.length === 2) {
-          return Object.keys(SETTING_CHOICES)
-            .filter((k) => k.startsWith(key))
-            .map((k) => ({ value: `set ${k} `, label: k }))
-        }
-        const choices = SETTING_CHOICES[key]
-        if (choices) {
-          const valPrefix = parts[2] ?? ''
-          return choices
-            .map(String)
-            .filter((v) => v.startsWith(valPrefix))
-            .map((v) => ({ value: `set ${key} ${v}`, label: v }))
-        }
-      }
-      return null
-    },
+    getArgumentCompletions: pimantisCompletions,
     async handler(args: string, ctx: ExtensionContext) {
       const tokens = args.trim().split(/\s+/).filter(Boolean)
       const sub = (tokens[0] ?? 'status').toLowerCase()
@@ -389,6 +417,7 @@ export default function prismantisExtension(pi: ExtensionAPI) {
             rebuildStyle()
             syncPiTheme(ctx)
           },
+          PI_SETUP_HOST,
           tokens[1],
         )
         return

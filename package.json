@@ -1,13 +1,15 @@
 {
   "name": "pimantis",
   "version": "0.1.0",
-  "description": "Prismantis UI renderer and dynamic themes for Pi",
+  "description": "Prismantis UI renderer and dynamic themes for Pi and OMP (oh-my-pi)",
   "type": "module",
   "license": "MIT",
   "repository": "https://github.com/natersalad/pimantis",
   "keywords": [
     "pi-package",
     "pi",
+    "omp",
+    "oh-my-pi",
     "prismantis",
     "tui",
     "markdown",
@@ -16,6 +18,7 @@
   ],
   "files": [
     "extensions/pimantis.js",
+    "extensions/pimantis-omp.js",
     "themes",
     "README.md",
     "LICENSE",
@@ -24,7 +27,9 @@
   ],
   "scripts": {
     "build": "bun run scripts/build.ts",
-    "themes": "bun run scripts/generate-themes.ts"
+    "themes": "bun run scripts/generate-themes.ts",
+    "setup:omp": "bun run scripts/setup-omp.ts",
+    "test": "bun test"
   },
   "pi": {
     "extensions": [
@@ -36,5 +41,10 @@
   },
   "devDependencies": {
     "@xterm/xterm": "^5.5.0"
+  },
+  "omp": {
+    "extensions": [
+      "./extensions/pimantis-omp.js"
+    ]
   }
 }

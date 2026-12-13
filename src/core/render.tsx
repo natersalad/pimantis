@@ -2290,15 +2290,19 @@ const written = (output: unknown): WholeFile | undefined => {
   return out.type === 'create' && typeof out.filePath === 'string' && typeof out.content === 'string' ? { kind: 'created', path: out.filePath, lines: lines(out.content) } : undefined
 }
 
-export const renderDiffCard = (el: ElementTable, style: Style, output: unknown, fold: Fold, id: string, columns?: number): RenderElement | undefined => {
+export const renderDiffCard = (el: ElementTable, style: Style, output: unknown, fold: Fold, id: string, columns?: number, bare = false): RenderElement | undefined => {
   const budget = { left: DIFF_EXTRA }
   const write = written(output)
-  if (write) return diffRow(el, style, [wholeFileCard(el, style, write, fold, id, '', budget, columns, false)], false)
+  if (write) {
+    const card = wholeFileCard(el, style, write, fold, id, '', budget, columns, false)
+    return bare ? card : diffRow(el, style, [card], false)
+  }
   const rows = diffLines(output)
   if (rows === undefined) return undefined
   const made = editedIntoBeing(output, rows)
   const path = (output as { filePath?: unknown }).filePath
-  return diffRow(el, style, [made ? wholeFileCard(el, style, made, fold, id, '', budget, columns) : diffBox(el, style, rows, fold, id, '', typeof path === 'string' ? path : undefined, budget, columns)], false)
+  const card = made ? wholeFileCard(el, style, made, fold, id, '', budget, columns) : diffBox(el, style, rows, fold, id, '', typeof path === 'string' ? path : undefined, budget, columns)
+  return bare ? card : diffRow(el, style, [card], false)
 }
 
 type WholeFile = { kind: 'created' | 'deleted'; path: string; lines: string[] }
@@ -3053,7 +3057,10 @@ const headDot = (style: Pick<Style, 'smallDot'>): string => (style.smallDot ? '�
 
 const youHead = (style: Style): string => style.bubbleLabels === 'small' ? 'You ● ' : `You  ${headDot(style)} `
 
-const claudeHead = (style: Style): string => style.bubbleLabels === 'small' ? '● Pi' : `${headDot(style)}  Pi`
+const claudeHead = (style: Style): string => {
+  const label = style.agentLabel ?? 'Pi'
+  return style.bubbleLabels === 'small' ? `● ${label}` : `${headDot(style)}  ${label}`
+}
 
 const youColor = (theme: Theme): string | undefined => theme.promptBorder ?? theme.diffAdded ?? theme.accent
 
@@ -3175,7 +3182,7 @@ const inked = (style: Style): Style => {
 
 export const replyStyleFor = (style: Style, text: string): Style => inked(mirrored(style) && hasRtl(text) ? { ...style, replyStyle: 'off' } : style)
 
-export const replyRoom = (style: Style): number => ({ off: 0, solid: 0, bubble: 2, framed: 2 })[replyLook(style)]
+export const replyRoom = (style: Style): number => ({ off: 0, solid: 0, bubble: 2, bleed: 2, framed: 2 })[replyLook(style)]
 
 const solidEdge = (width: number, top: boolean): string => (width < 2 ? (top ? '▄' : '▀').repeat(width) : top ? `▗${'▄'.repeat(width - 2)}▖` : `▝${'▀'.repeat(width - 2)}▘`)
 
@@ -3194,7 +3201,7 @@ const replyFrame = (el: ElementTable, style: Style, body: RenderElement, columns
       </el.Box>
     )
   }
-  return <el.Box flexDirection="column" flexGrow={1} paddingX={1} borderStyle="round" borderColor={claudeColor(t)} borderDimColor backgroundColor={fill}>{body}</el.Box>
+  return <el.Box flexDirection="column" flexGrow={1} paddingX={1} borderStyle="round" borderColor={claudeColor(t)} borderDimColor backgroundColor={fill} {...(replyLook(style) === 'bleed' ? { borderBackground: true } : {})}>{body}</el.Box>
 }
 
 export const renderReply = (el: ElementTable, style: Style, drawn: RenderElement[], first: boolean, columns: number, corner: boolean): RenderElement => {

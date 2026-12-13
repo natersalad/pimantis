@@ -24,13 +24,30 @@ const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n
 
 export type Pie = { bounds: number[]; radius: number; legend: string[]; title?: string }
 
-export type ChartArt = { text: string; slices?: number[][]; series?: number[][]; pie?: Pie }
+/** `backs`: per cell, the slice painted as the cell's background (-1 none), where two slices share a cell. */
+export type ChartArt = { text: string; slices?: number[][]; backs?: number[][]; series?: number[][]; pie?: Pie }
 
 export const QUADRANTS = ' ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█'
 
+// Octant glyphs (2 columns × 4 rows of sub-cells) by mask, bit k for sub-cell k+1 in reading order.
+// Masks an older block glyph already draws use it; the rest are Unicode 16's U+1CD00 run, which
+// lists them in ascending mask order.
+const OCTANT_OLD: Record<number, string> = {
+  0: ' ', 1: '\u{1CEA8}', 2: '\u{1CEAB}', 3: '\u{1FB82}', 5: '▘', 10: '▝', 15: '▀', 20: '\u{1FBE6}', 40: '\u{1FBE7}',
+  63: '\u{1FB85}', 64: '\u{1CEA3}', 80: '▖', 85: '▌', 90: '▞', 95: '▛', 128: '\u{1CEA0}', 160: '▗', 165: '▚',
+  170: '▐', 175: '▜', 192: '▂', 240: '▄', 245: '▙', 250: '▟', 252: '▆', 255: '█',
+}
+
+export const OCTANTS: readonly string[] = (() => {
+  let next = 0x1cd00
+  return Array.from({ length: 256 }, (_, mask) => OCTANT_OLD[mask] ?? String.fromCodePoint(next++))
+})()
+
 type Slice = { label: string; text: string; value: number }
 
-const quadrantCell = (sliceAt: (x: number, y: number) => number, cx: number, cy: number): [string, number] => {
+type PieCell = [glyph: string, hue: number, back: number]
+
+const quadrantCell = (sliceAt: (x: number, y: number) => number, cx: number, cy: number): PieCell => {
   let mask = 0
   const votes = new Map<number, number>()
   for (const [bit, sx, sy] of [[1, 0, 0], [2, 1, 0], [4, 0, 1], [8, 1, 1]] as const) {
@@ -39,10 +56,28 @@ const quadrantCell = (sliceAt: (x: number, y: number) => number, cx: number, cy:
     mask |= bit
     votes.set(slice, (votes.get(slice) ?? 0) + 1)
   }
-  return [QUADRANTS[mask]!, mask ? [...votes].sort((a, b) => b[1] - a[1])[0]![0] : -1]
+  return [QUADRANTS[mask]!, mask ? [...votes].sort((a, b) => b[1] - a[1])[0]![0] : -1, -1]
 }
 
-const roundPie = (colors: number, title: string | undefined, slices: Slice[], legend: string[], columns: number, aspect: number): ChartArt | null => {
+/**
+ * One cell at 2×4 sub-cells. Inside the disc, where two slices meet, the glyph draws the larger
+ * one's sub-cells and the cell background is the other slice, so slice edges are as fine as the
+ * rim. On the rim (sub-cells outside the disc) the background stays the terminal's.
+ */
+const octantCell = (sliceAt: (x: number, y: number) => number, cx: number, cy: number): PieCell => {
+  const at = Array.from({ length: 8 }, (_, k) => sliceAt(cx + ((k % 2) + 0.5) / 2, 2 * cy + (Math.floor(k / 2) + 0.5) / 2))
+  const votes = new Map<number, number>()
+  for (const slice of at) if (slice >= 0) votes.set(slice, (votes.get(slice) ?? 0) + 1)
+  if (votes.size === 0) return [' ', -1, -1]
+  const ranked = [...votes].sort((a, b) => b[1] - a[1]).map(([slice]) => slice)
+  const hue = ranked[0]!
+  const rim = at.some(slice => slice < 0)
+  const shared = !rim && ranked.length > 1
+  const mask = at.reduce((bits, slice, k) => ((shared ? slice === hue : slice >= 0) ? bits | (1 << k) : bits), 0)
+  return [OCTANTS[mask]!, hue, shared ? ranked[1]! : -1]
+}
+
+const roundPie = (colors: number, title: string | undefined, slices: Slice[], legend: string[], columns: number, aspect: number, octants: boolean): ChartArt | null => {
   const radius = Math.min(6, Math.floor((columns - 10 - Math.max(...legend.map(width))) / (2 * aspect)))
   if (radius < 4 || slices.length > colors) return null
   const total = slices.reduce((sum, s) => sum + s.value, 0)
@@ -55,15 +90,26 @@ const roundPie = (colors: number, title: string | undefined, slices: Slice[], le
     const turn = (Math.atan2(dx, -dy) / (2 * Math.PI) + 1) % 1
     return bounds.findIndex(b => turn < b)
   }
-  const cells = Array.from({ length: 2 * radius }, (_, cy) => Array.from({ length: Math.round(2 * aspect * radius) }, (_, cx) => quadrantCell(sliceAt, cx, cy)))
+  const cell = octants ? octantCell : quadrantCell
+  const cells = Array.from({ length: 2 * radius }, (_, cy) => Array.from({ length: Math.round(2 * aspect * radius) }, (_, cx) => cell(sliceAt, cx, cy)))
   const rows = cells.map(row => row.map(([glyph]) => glyph).join(''))
   const hues = cells.map(row => row.map(([, hue]) => hue))
+  const backs = cells.map(row => row.map(([, , back]) => back))
   const offset = Math.floor((rows.length - legend.length) / 2)
   legend.forEach((line, i) => {
     rows[offset + i] += `   ██ ${line}`
     hues[offset + i]!.push(-1, -1, -1, i, i)
+    backs[offset + i]!.push(-1, -1, -1, -1, -1)
   })
-  return { text: [...(title ? [title.trim()] : []), ...rows.map(r => r.trimEnd())].join('\n'), slices: [...(title ? [[]] : []), ...hues], pie: { bounds, radius, legend, title: title?.trim() || undefined } }
+  const trimmed = rows.map(r => r.trimEnd())
+  const chartWidth = Math.max(0, ...trimmed.map(width))
+  const heading = title ? `${' '.repeat(Math.max(0, Math.floor((chartWidth - width(title.trim())) / 2)))}${title.trim()}` : undefined
+  return {
+    text: [...(heading ? [heading, ''] : []), ...trimmed].join('\n'),
+    slices: [...(heading ? [[], []] : []), ...hues],
+    backs: octants ? [...(heading ? [[], []] : []), ...backs] : undefined,
+    pie: { bounds, radius, legend, title: title?.trim() || undefined },
+  }
 }
 
 export type Rgb = readonly [number, number, number]
@@ -154,7 +200,7 @@ const pieLines = (lines: string[], heading: string | undefined, data: boolean): 
   return slices.reduce((sum, s) => sum + s.value, 0) > 0 ? { title, showData, slices } : null
 }
 
-export const pieText = (source: string, ascii: boolean, columns: number, colors = 0, aspect = 2): ChartArt | null => {
+export const pieText = (source: string, ascii: boolean, columns: number, colors = 0, aspect = 2, octants = false): ChartArt | null => {
   const [first = '', ...rest] = body(source)
   const head = /^pie\b(\s+showData)?(?:\s+title\s+(.*))?$/i.exec(first)
   if (!head) return null
@@ -163,7 +209,7 @@ export const pieText = (source: string, ascii: boolean, columns: number, colors 
   const { title, showData, slices } = parsed
   slices.sort((a, b) => b.value - a.value)
   const rows = shares(slices, showData)
-  return roundPie(ascii ? 0 : colors, title, slices, rows.map(r => `${r.label} ${r.tail}`), columns, aspect) ?? { text: [...(title ? [title.trim()] : []), ...barPie(slices, rows, ascii, columns)].join('\n') }
+  return roundPie(ascii ? 0 : colors, title, slices, rows.map(r => `${r.label} ${r.tail}`), columns, aspect, octants) ?? { text: [...(title ? [title.trim()] : []), ...barPie(slices, rows, ascii, columns)].join('\n') }
 }
 
 const dateParser = (format: string) => {
