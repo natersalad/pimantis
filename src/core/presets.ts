@@ -81,6 +81,14 @@ export const PRESETS = {
     diffAdded: '#a7c080', diffRemoved: '#e67e80',
     alertNote: '#7fbbb3', alertTip: '#a7c080', alertImportant: '#d699b6', alertWarning: '#dbbc7f', alertCaution: '#e67e80',
   },
+  'everforest-light': {
+    accent: '#8da101', heading: '#f57d26', tableHeader: '#dfa000', strong: '#5c6a72', emphasis: '#df69ba',
+    inlineCode: '#35a77c', codeText: '#5c6a72', codeCommand: '#3a94c5', codeFlag: '#f85552', codeString: '#8da101',
+    codeComment: '#939f91', link: '#3a94c5', path: '#35a77c', number: '#df69ba', quote: '#829181',
+    rule: '#e0dcc7', tableRule: '#a6b0a0', bullet: '#f57d26', diagram: '#3a94c5', diagramText: '#5c6a72',
+    diffAdded: '#8da101', diffRemoved: '#f85552',
+    alertNote: '#3a94c5', alertTip: '#8da101', alertImportant: '#df69ba', alertWarning: '#dfa000', alertCaution: '#f85552',
+  },
   'github-dark': {
     accent: '#d2a8ff', heading: '#79c0ff', tableHeader: '#ffa657', strong: '#e6edf3', emphasis: '#d2a8ff',
     inlineCode: '#79c0ff', codeText: '#e6edf3', codeCommand: '#d2a8ff', codeFlag: '#ff7b72', codeString: '#a5d6ff',
@@ -162,6 +170,7 @@ export const PRESET_BACKGROUNDS: Partial<Record<PresetName, string>> = {
   'rose-pine': '#191724',
   'rose-pine-dawn': '#faf4ed',
   everforest: '#2d353b',
+  'everforest-light': '#fdf6e3',
   'github-dark': '#0d1117',
   'github-light': '#ffffff',
   'one-dark': '#282c34',

@@ -301,6 +301,35 @@ var PRESETS = {
     alertWarning: "#dbbc7f",
     alertCaution: "#e67e80"
   },
+  "everforest-light": {
+    accent: "#8da101",
+    heading: "#f57d26",
+    tableHeader: "#dfa000",
+    strong: "#5c6a72",
+    emphasis: "#df69ba",
+    inlineCode: "#35a77c",
+    codeText: "#5c6a72",
+    codeCommand: "#3a94c5",
+    codeFlag: "#f85552",
+    codeString: "#8da101",
+    codeComment: "#939f91",
+    link: "#3a94c5",
+    path: "#35a77c",
+    number: "#df69ba",
+    quote: "#829181",
+    rule: "#e0dcc7",
+    tableRule: "#a6b0a0",
+    bullet: "#f57d26",
+    diagram: "#3a94c5",
+    diagramText: "#5c6a72",
+    diffAdded: "#8da101",
+    diffRemoved: "#f85552",
+    alertNote: "#3a94c5",
+    alertTip: "#8da101",
+    alertImportant: "#df69ba",
+    alertWarning: "#dfa000",
+    alertCaution: "#f85552"
+  },
   "github-dark": {
     accent: "#d2a8ff",
     heading: "#79c0ff",
@@ -547,6 +576,7 @@ var PRESET_BACKGROUNDS = {
   "rose-pine": "#191724",
   "rose-pine-dawn": "#faf4ed",
   everforest: "#2d353b",
+  "everforest-light": "#fdf6e3",
   "github-dark": "#0d1117",
   "github-light": "#ffffff",
   "one-dark": "#282c34",
@@ -1297,23 +1327,38 @@ function supportsKittyImages(env = process.env) {
   const term = (env.TERM ?? "").toLowerCase();
   return tp.includes("ghostty") || tp.includes("kitty") || tp.includes("wezterm") || term.includes("kitty") || term.includes("ghostty");
 }
-function buildStyle(config, cwd = process.cwd(), env = process.env, home = homedir2()) {
+var ANSI_LIGHT_SWAP = { white: "black", whiteBright: "blackBright" };
+function buildStyle(config, cwd = process.cwd(), env = process.env, home = homedir2(), appearance) {
   const images = supportsKittyImages(env);
   if (config.theme === "terminal") {
     const noctalia = resolveNoctaliaColors(env, home);
     if (noctalia.source === "ansi-fallback") {
+      const mode = appearance ?? noctalia.mode;
+      const paired = mode === "light" ? config.lightTheme : config.darkTheme;
+      if (typeof paired === "string" && PRESET_NAMES.includes(paired)) {
+        const style = resolveStyle({ ...config, theme: paired });
+        return { style: { ...style, images, octants: images, cwd, home }, noctalia: { ...noctalia, mode } };
+      }
       const base = resolveStyle({ ...config, theme: "catppuccin-mocha" });
+      const theme = { ...ANSI_FALLBACK_THEME };
+      if (mode === "light") {
+        for (const [key, value] of Object.entries(theme)) {
+          const swap = ANSI_LIGHT_SWAP[value];
+          if (swap)
+            theme[key] = swap;
+        }
+      }
       return {
         style: {
           ...base,
-          theme: { ...ANSI_FALLBACK_THEME },
+          theme,
           background: undefined,
           images,
           octants: images,
           cwd,
           home
         },
-        noctalia
+        noctalia: { ...noctalia, mode }
       };
     }
     const basePreset = noctalia.mode === "light" ? "solarized-light" : "catppuccin-mocha";
@@ -13396,5 +13441,5 @@ export {
   prismantisExtension as default
 };
 
-//# debugId=634D182C133F497A64756E2164756E21
+//# debugId=35B1B27BC58A6D2764756E2164756E21
 //# sourceMappingURL=pimantis.js.map

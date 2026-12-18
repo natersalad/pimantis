@@ -13,6 +13,7 @@ import {
   loadConfig,
   saveConfig,
   setAgentDirOverride,
+  type Appearance,
   type PrismantisConfig,
 } from './config'
 import { clockText } from './core/clock'
@@ -25,6 +26,8 @@ interface OmpUi {
   notify(message: string, level?: 'info' | 'warning' | 'error'): void
   rerenderMessage?(timestamp: number): void
   custom: SetupContext['ui']['custom']
+  // The active OMP theme; `dark` follows the terminal's background in auto mode.
+  readonly theme?: { readonly dark?: boolean }
 }
 interface OmpContext {
   cwd?: string
@@ -141,9 +144,15 @@ export default function pimantisOmpExtension(pi: OmpExtensionAPI) {
 
   let config: PrismantisConfig = loadConfig()
   let cwd = process.cwd()
-  let built = buildStyle(config, cwd)
-  let currentStyle: Style = ompStyle(built.style)
   let latestCtx: OmpContext | undefined
+  // Light or dark, from OMP's active theme. Picks `lightTheme`/`darkTheme` where Noctalia is absent.
+  const ompAppearance = (): Appearance | undefined => {
+    const dark = latestCtx?.ui.theme?.dark
+    return typeof dark === 'boolean' ? (dark ? 'dark' : 'light') : undefined
+  }
+  let appearance = ompAppearance()
+  let built = buildStyle(config, cwd, undefined, undefined, appearance)
+  let currentStyle: Style = ompStyle(built.style)
 
   // Messages drawn so far, by timestamp, to redraw after a resize or a style change.
   const drawn = new Set<number>()
@@ -156,9 +165,26 @@ export default function pimantisOmpExtension(pi: OmpExtensionAPI) {
   }
 
   const rebuildStyle = () => {
-    built = buildStyle(config, cwd)
+    appearance = ompAppearance()
+    built = buildStyle(config, cwd, undefined, undefined, appearance)
     currentStyle = ompStyle(built.style)
     rerenderAll()
+  }
+
+  // OMP switches its theme when the terminal's background changes; follow it on the next paint.
+  // The redraw of earlier messages waits until this paint is done.
+  let appearanceTimer: Timer | undefined
+  const followAppearance = () => {
+    if (config.theme !== 'terminal' || appearanceTimer) return
+    const next = ompAppearance()
+    if (next === undefined || next === appearance) return
+    appearance = next
+    built = buildStyle(config, cwd, undefined, undefined, appearance)
+    currentStyle = ompStyle(built.style)
+    appearanceTimer = setTimeout(() => {
+      appearanceTimer = undefined
+      rerenderAll()
+    }, 0)
   }
 
   // OMP calls reply renderers only while `extensionRenderers.assistantText` is on (default off), and
@@ -184,6 +210,7 @@ export default function pimantisOmpExtension(pi: OmpExtensionAPI) {
           if (width < 24 + REPLY_MARGIN) return undefined
           // Read the live style on each paint, including after a palette change or disable.
           if (!config.enabled) return undefined
+          followAppearance()
           return renderAssistantLines(text, currentStyle, width - REPLY_MARGIN).map(row => ` ${row} `)
         },
       }
@@ -193,6 +220,7 @@ export default function pimantisOmpExtension(pi: OmpExtensionAPI) {
       rendererCalled = true
       if (!config.enabled || !text.trim()) return undefined
       try {
+        followAppearance()
         const columns = Math.max(24, (process.stdout.columns || 80) - REPLY_MARGIN)
         const out = encodeRows(renderAssistantLines(text, currentStyle, columns))
         trackReply(message.timestamp)
@@ -216,6 +244,7 @@ export default function pimantisOmpExtension(pi: OmpExtensionAPI) {
           ? clockText(timestamp, Date.now(), config.clock)
           : undefined
         // Terminal tab stops depend on the bubble's screen position, so lay out spaces instead.
+        followAppearance()
         return renderUserLines(text.replace(/\t/g, '    '), currentStyle, width, time)
       },
     }
@@ -224,6 +253,7 @@ export default function pimantisOmpExtension(pi: OmpExtensionAPI) {
   pi.registerMessageRenderer(DEMO_TYPE, (message) => ({
     render(width: number) {
       const content = typeof message.content === 'string' ? message.content : DEMO_MARKDOWN
+      followAppearance()
       const lines = renderAssistantLines(content, currentStyle, Math.max(24, width - REPLY_MARGIN))
       return ['', ...lines.map((l) => ` ${l}`), '']
     },
@@ -271,7 +301,8 @@ export default function pimantisOmpExtension(pi: OmpExtensionAPI) {
     latestCtx = ctx
     cwd = ctx.cwd || process.cwd()
     config = loadConfig()
-    built = buildStyle(config, cwd)
+    appearance = ompAppearance()
+    built = buildStyle(config, cwd, undefined, undefined, appearance)
     currentStyle = ompStyle(built.style)
     startWatching()
   })
@@ -279,6 +310,8 @@ export default function pimantisOmpExtension(pi: OmpExtensionAPI) {
   pi.on('session_shutdown', () => {
     latestCtx = undefined
     drawn.clear()
+    clearTimeout(appearanceTimer)
+    appearanceTimer = undefined
     stopWatching()
   })
 

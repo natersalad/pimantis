@@ -39,6 +39,10 @@ export interface PrismantisConfig {
   copyButtons: boolean
   folds: 'closed' | 'open'
   latex: boolean
+  // `terminal` theme on machines without Noctalia: the preset to use in each terminal appearance.
+  // Unset keeps the terminal's own ANSI colors.
+  lightTheme?: string
+  darkTheme?: string
   [key: string]: unknown
 }
 
@@ -132,23 +136,47 @@ function supportsKittyImages(env = process.env): boolean {
   return tp.includes('ghostty') || tp.includes('kitty') || tp.includes('wezterm') || term.includes('kitty') || term.includes('ghostty')
 }
 
-export function buildStyle(config: PrismantisConfig, cwd = process.cwd(), env = process.env, home = homedir()): BuiltStyle {
+export type Appearance = 'light' | 'dark'
+
+// ANSI fallback for light terminals: `white` slots are light there and vanish on the background.
+const ANSI_LIGHT_SWAP: Record<string, string> = { white: 'black', whiteBright: 'blackBright' }
+
+export function buildStyle(
+  config: PrismantisConfig,
+  cwd = process.cwd(),
+  env = process.env,
+  home = homedir(),
+  appearance?: Appearance,
+): BuiltStyle {
   const images = supportsKittyImages(env)
   if (config.theme === 'terminal') {
     const noctalia = resolveNoctaliaColors(env, home)
     if (noctalia.source === 'ansi-fallback') {
+      const mode = appearance ?? noctalia.mode
+      const paired = mode === 'light' ? config.lightTheme : config.darkTheme
+      if (typeof paired === 'string' && (PRESET_NAMES as readonly string[]).includes(paired)) {
+        const style = resolveStyle({ ...config, theme: paired })
+        return { style: { ...style, images, octants: images, cwd, home }, noctalia: { ...noctalia, mode } }
+      }
       const base = resolveStyle({ ...config, theme: 'catppuccin-mocha' })
+      const theme = { ...ANSI_FALLBACK_THEME }
+      if (mode === 'light') {
+        for (const [key, value] of Object.entries(theme)) {
+          const swap = ANSI_LIGHT_SWAP[value as string]
+          if (swap) (theme as Record<string, unknown>)[key] = swap
+        }
+      }
       return {
         style: {
           ...base,
-          theme: { ...ANSI_FALLBACK_THEME },
+          theme,
           background: undefined,
           images,
           octants: images,
           cwd,
           home,
         },
-        noctalia,
+        noctalia: { ...noctalia, mode },
       }
     }
     const basePreset = noctalia.mode === 'light' ? 'solarized-light' : 'catppuccin-mocha'

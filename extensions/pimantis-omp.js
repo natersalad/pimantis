@@ -301,6 +301,35 @@ var PRESETS = {
     alertWarning: "#dbbc7f",
     alertCaution: "#e67e80"
   },
+  "everforest-light": {
+    accent: "#8da101",
+    heading: "#f57d26",
+    tableHeader: "#dfa000",
+    strong: "#5c6a72",
+    emphasis: "#df69ba",
+    inlineCode: "#35a77c",
+    codeText: "#5c6a72",
+    codeCommand: "#3a94c5",
+    codeFlag: "#f85552",
+    codeString: "#8da101",
+    codeComment: "#939f91",
+    link: "#3a94c5",
+    path: "#35a77c",
+    number: "#df69ba",
+    quote: "#829181",
+    rule: "#e0dcc7",
+    tableRule: "#a6b0a0",
+    bullet: "#f57d26",
+    diagram: "#3a94c5",
+    diagramText: "#5c6a72",
+    diffAdded: "#8da101",
+    diffRemoved: "#f85552",
+    alertNote: "#3a94c5",
+    alertTip: "#8da101",
+    alertImportant: "#df69ba",
+    alertWarning: "#dfa000",
+    alertCaution: "#f85552"
+  },
   "github-dark": {
     accent: "#d2a8ff",
     heading: "#79c0ff",
@@ -547,6 +576,7 @@ var PRESET_BACKGROUNDS = {
   "rose-pine": "#191724",
   "rose-pine-dawn": "#faf4ed",
   everforest: "#2d353b",
+  "everforest-light": "#fdf6e3",
   "github-dark": "#0d1117",
   "github-light": "#ffffff",
   "one-dark": "#282c34",
@@ -1300,23 +1330,38 @@ function supportsKittyImages(env = process.env) {
   const term = (env.TERM ?? "").toLowerCase();
   return tp.includes("ghostty") || tp.includes("kitty") || tp.includes("wezterm") || term.includes("kitty") || term.includes("ghostty");
 }
-function buildStyle(config, cwd = process.cwd(), env = process.env, home = homedir2()) {
+var ANSI_LIGHT_SWAP = { white: "black", whiteBright: "blackBright" };
+function buildStyle(config, cwd = process.cwd(), env = process.env, home = homedir2(), appearance) {
   const images = supportsKittyImages(env);
   if (config.theme === "terminal") {
     const noctalia = resolveNoctaliaColors(env, home);
     if (noctalia.source === "ansi-fallback") {
+      const mode = appearance ?? noctalia.mode;
+      const paired = mode === "light" ? config.lightTheme : config.darkTheme;
+      if (typeof paired === "string" && PRESET_NAMES.includes(paired)) {
+        const style = resolveStyle({ ...config, theme: paired });
+        return { style: { ...style, images, octants: images, cwd, home }, noctalia: { ...noctalia, mode } };
+      }
       const base = resolveStyle({ ...config, theme: "catppuccin-mocha" });
+      const theme = { ...ANSI_FALLBACK_THEME };
+      if (mode === "light") {
+        for (const [key, value] of Object.entries(theme)) {
+          const swap = ANSI_LIGHT_SWAP[value];
+          if (swap)
+            theme[key] = swap;
+        }
+      }
       return {
         style: {
           ...base,
-          theme: { ...ANSI_FALLBACK_THEME },
+          theme,
           background: undefined,
           images,
           octants: images,
           cwd,
           home
         },
-        noctalia
+        noctalia: { ...noctalia, mode }
       };
     }
     const basePreset = noctalia.mode === "light" ? "solarized-light" : "catppuccin-mocha";
@@ -13083,9 +13128,14 @@ function pimantisOmpExtension(pi) {
   const setupHost = { ...OMP_SETUP_HOST, excludeKeys: unsupported };
   let config = loadConfig();
   let cwd = process.cwd();
-  let built = buildStyle(config, cwd);
-  let currentStyle = ompStyle(built.style);
   let latestCtx;
+  const ompAppearance = () => {
+    const dark = latestCtx?.ui.theme?.dark;
+    return typeof dark === "boolean" ? dark ? "dark" : "light" : undefined;
+  };
+  let appearance = ompAppearance();
+  let built = buildStyle(config, cwd, undefined, undefined, appearance);
+  let currentStyle = ompStyle(built.style);
   const drawn = new Set;
   const rerenderAll = () => {
     const rerender = latestCtx?.ui.rerenderMessage;
@@ -13095,9 +13145,25 @@ function pimantisOmpExtension(pi) {
       rerender.call(latestCtx.ui, timestamp);
   };
   const rebuildStyle = () => {
-    built = buildStyle(config, cwd);
+    appearance = ompAppearance();
+    built = buildStyle(config, cwd, undefined, undefined, appearance);
     currentStyle = ompStyle(built.style);
     rerenderAll();
+  };
+  let appearanceTimer;
+  const followAppearance = () => {
+    if (config.theme !== "terminal" || appearanceTimer)
+      return;
+    const next = ompAppearance();
+    if (next === undefined || next === appearance)
+      return;
+    appearance = next;
+    built = buildStyle(config, cwd, undefined, undefined, appearance);
+    currentStyle = ompStyle(built.style);
+    appearanceTimer = setTimeout(() => {
+      appearanceTimer = undefined;
+      rerenderAll();
+    }, 0);
   };
   let rendererCalled = false;
   let hinted = false;
@@ -13121,6 +13187,7 @@ function pimantisOmpExtension(pi) {
             return;
           if (!config.enabled)
             return;
+          followAppearance();
           return renderAssistantLines(text, currentStyle, width - REPLY_MARGIN).map((row) => ` ${row} `);
         }
       };
@@ -13131,6 +13198,7 @@ function pimantisOmpExtension(pi) {
       if (!config.enabled || !text.trim())
         return;
       try {
+        followAppearance();
         const columns = Math.max(24, (process.stdout.columns || 80) - REPLY_MARGIN);
         const out = encodeRows(renderAssistantLines(text, currentStyle, columns));
         trackReply(message.timestamp);
@@ -13152,6 +13220,7 @@ function pimantisOmpExtension(pi) {
     return {
       render(width) {
         const time = config.clock !== "off" && typeof timestamp === "number" ? clockText(timestamp, Date.now(), config.clock) : undefined;
+        followAppearance();
         return renderUserLines(text.replace(/\t/g, "    "), currentStyle, width, time);
       }
     };
@@ -13159,6 +13228,7 @@ function pimantisOmpExtension(pi) {
   pi.registerMessageRenderer(DEMO_TYPE, (message) => ({
     render(width) {
       const content = typeof message.content === "string" ? message.content : DEMO_MARKDOWN;
+      followAppearance();
       const lines = renderAssistantLines(content, currentStyle, Math.max(24, width - REPLY_MARGIN));
       return ["", ...lines.map((l) => ` ${l}`), ""];
     }
@@ -13208,13 +13278,16 @@ function pimantisOmpExtension(pi) {
     latestCtx = ctx;
     cwd = ctx.cwd || process.cwd();
     config = loadConfig();
-    built = buildStyle(config, cwd);
+    appearance = ompAppearance();
+    built = buildStyle(config, cwd, undefined, undefined, appearance);
     currentStyle = ompStyle(built.style);
     startWatching();
   });
   pi.on("session_shutdown", () => {
     latestCtx = undefined;
     drawn.clear();
+    clearTimeout(appearanceTimer);
+    appearanceTimer = undefined;
     stopWatching();
   });
   pi.on("agent_end", (event, ctx) => {
@@ -13318,5 +13391,5 @@ export {
   encodeRows
 };
 
-//# debugId=487B035EB43F8DAD64756E2164756E21
+//# debugId=3B7F76A779F66A3E64756E2164756E21
 //# sourceMappingURL=pimantis-omp.js.map
