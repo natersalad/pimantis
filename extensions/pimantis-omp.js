@@ -13165,6 +13165,7 @@ function pimantisOmpExtension(pi) {
       rerenderAll();
     }, 0);
   };
+  let appearancePoll;
   let rendererCalled = false;
   let hinted = false;
   const trackReply = (timestamp) => {
@@ -13264,6 +13265,8 @@ function pimantisOmpExtension(pi) {
           rebuildStyle();
       });
     }
+    appearancePoll = setInterval(followAppearance, 800);
+    appearancePoll.unref?.();
   };
   const stopWatching = () => {
     if (!watching)
@@ -13273,6 +13276,8 @@ function pimantisOmpExtension(pi) {
     clearTimeout(resizeTimer);
     for (const file of watchedFiles)
       unwatchFile(file);
+    clearInterval(appearancePoll);
+    appearancePoll = undefined;
   };
   pi.on("session_start", (_event, ctx) => {
     latestCtx = ctx;
@@ -13391,5 +13396,5 @@ export {
   encodeRows
 };
 
-//# debugId=3B7F76A779F66A3E64756E2164756E21
+//# debugId=5023A061809CE6CB64756E2164756E21
 //# sourceMappingURL=pimantis-omp.js.map

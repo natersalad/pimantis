@@ -171,8 +171,8 @@ export default function pimantisOmpExtension(pi: OmpExtensionAPI) {
     rerenderAll()
   }
 
-  // OMP switches its theme when the terminal's background changes; follow it on the next paint.
-  // The redraw of earlier messages waits until this paint is done.
+  // OMP switches its theme when the terminal's background changes, but only repaints the live UI, not
+  // past replies, and tells extensions nothing. So poll it (and check on each paint); redraw after the paint.
   let appearanceTimer: Timer | undefined
   const followAppearance = () => {
     if (config.theme !== 'terminal' || appearanceTimer) return
@@ -186,6 +186,7 @@ export default function pimantisOmpExtension(pi: OmpExtensionAPI) {
       rerenderAll()
     }, 0)
   }
+  let appearancePoll: Timer | undefined
 
   // OMP calls reply renderers only while `extensionRenderers.assistantText` is on (default off), and
   // extensions cannot read settings, so a finished turn that never reached the renderer means it is off.
@@ -288,6 +289,8 @@ export default function pimantisOmpExtension(pi: OmpExtensionAPI) {
         if (config.theme === 'terminal') rebuildStyle()
       })
     }
+    appearancePoll = setInterval(followAppearance, 800)
+    appearancePoll.unref?.()
   }
   const stopWatching = () => {
     if (!watching) return
@@ -295,6 +298,8 @@ export default function pimantisOmpExtension(pi: OmpExtensionAPI) {
     process.stdout.off('resize', onResize)
     clearTimeout(resizeTimer)
     for (const file of watchedFiles) unwatchFile(file)
+    clearInterval(appearancePoll)
+    appearancePoll = undefined
   }
 
   pi.on('session_start', (_event, ctx) => {
