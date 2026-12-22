@@ -44,7 +44,7 @@ Setup builds and links Pimantis, enables both extension renderers, and installs 
 
 The official installation is left untouched. `omp update` still runs its own updater with its original launcher first on `PATH`, so update detection and verification do not target the Pimantis wrapper. The next session prepares a version-matched copy of the newly installed package with `patches/omp.patch` (prompt and reply-row hooks) applied. It never keeps running an older version silently: if the patch conflicts, source assets are unavailable, or an update switches to a standalone binary, it warns and starts official OMP without the local hook. This integration currently supports Bun/npm source-package installs. Source sessions do not run OMP's background auto-updater; use `omp update` explicitly.
 
-Setup is repeatable. Override discovery with `bun run setup:omp --stock /absolute/path/to/official/omp`. To bypass the hook for one run, use `PIMANTIS_OMP_STOCK=1 omp`. To remove the normal-command integration, run `bun run setup:omp --uninstall`; this preserves Pimantis settings, the official installation, and the review checkout. The hook patch was prepared against OMP 19.4.1; review/rebase it when a future update no longer applies. Nothing is submitted upstream by setup.
+Setup is repeatable. Override discovery with `bun run setup:omp --stock /absolute/path/to/official/omp`. To bypass the hook for one run, use `PIMANTIS_OMP_STOCK=1 omp`. To remove the normal-command integration, run `bun run setup:omp --uninstall`; this preserves Pimantis settings, the official installation, and the review checkout. The hook patch was prepared against OMP 19.8.9; review/rebase it when a future update no longer applies. Nothing is submitted upstream by setup.
 
 ## Usage
 
