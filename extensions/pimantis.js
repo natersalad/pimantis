@@ -12802,10 +12802,11 @@ function renderAssistantLines(markdown, style, columns, options = {}) {
     paths: style.highlightPaths,
     latex: style.latex
   });
-  const diagramDrawn = drawDiagrams(EL, style, blocks, safeCols - 2 - replyRoom(style), options);
+  const bodyCols = safeCols - 2 - replyRoom(style);
+  const diagramDrawn = drawDiagrams(EL, style, blocks, bodyCols, options);
   const drawn = style.latex ? drawMath(EL, style, blocks, diagramDrawn) : diagramDrawn;
-  const elements = renderBlocks(EL, style, blocks, safeCols, drawn);
-  const tree = renderReply(EL, style, elements, options.isFirst !== false, safeCols, options.corner === true);
+  const elements = renderBlocks(EL, style, blocks, bodyCols, drawn);
+  const tree = renderReply(EL, style, elements, options.isFirst !== false, safeCols - 2, options.corner === true);
   return renderNode(tree, safeCols);
 }
 function renderUserLines(text, style, columns, time) {
@@ -13568,5 +13569,5 @@ export {
   prismantisExtension as default
 };
 
-//# debugId=AF81ECE6A66B5C5464756E2164756E21
+//# debugId=70070EC92B4087DD64756E2164756E21
 //# sourceMappingURL=pimantis.js.map

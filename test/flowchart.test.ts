@@ -32,6 +32,18 @@ test('no pane width wraps a flowchart inside its reply', () => {
   }
 })
 
+test('tables and code stay inside the reply at every width', () => {
+  const table = '| you say | how it is found | time |\n|---|---|---|\n| "pass this message on to someone" | gemma picks Forward from the list of controls | 0.29 s |\n| "click the picture" | gemma looks at the screenshot itself | 1.1 s |'
+  for (const replyStyle of ['off', 'solid', 'bubble', 'bleed', 'framed'] as const) {
+    for (let columns = 24; columns <= 120; columns++) {
+      const rows = renderAssistantLines(`${table}\n\n\`\`\`ts\nconst x = 1\n\`\`\``, { ...style, replyStyle }, columns)
+      expect(Math.max(...rows.map(row => Bun.stringWidth(row)))).toBeLessThanOrEqual(columns)
+      // A wrapped table leaves its corner alone at the start of a row.
+      expect(plain(rows)).not.toMatch(/^[│ ]*─*┐/m)
+    }
+  }
+})
+
 test('without termaid, or when it fails, the built-in layout draws', () => {
   expect(plain(renderAssistantLines(FLOW.replace('One', 'BROKEN'), style, 80))).toContain('BROKEN')
   use('')

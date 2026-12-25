@@ -29,16 +29,18 @@ export function renderAssistantLines(
     paths: style.highlightPaths,
     latex: style.latex,
   })
-  // Diagrams cannot wrap: leave out the reply's marker, or its border and padding.
-  const diagramDrawn = drawDiagrams(EL, style, blocks, safeCols - 2 - replyRoom(style), options)
+  // What is left inside the reply's marker, or its border and padding. A row wider than the pane makes
+  // OMP drop the whole reply for its own renderer.
+  const bodyCols = safeCols - 2 - replyRoom(style)
+  const diagramDrawn = drawDiagrams(EL, style, blocks, bodyCols, options)
   const drawn = style.latex ? drawMath(EL, style, blocks, diagramDrawn) : diagramDrawn
-  const elements = renderBlocks(EL, style, blocks, safeCols, drawn)
+  const elements = renderBlocks(EL, style, blocks, bodyCols, drawn)
   const tree = renderReply(
     EL,
     style,
     elements,
     options.isFirst !== false,
-    safeCols,
+    safeCols - 2,
     options.corner === true,
   )
   return renderNode(tree, safeCols)
