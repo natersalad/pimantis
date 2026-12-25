@@ -20,6 +20,7 @@ import { clockText } from './core/clock'
 import type { Style } from './core/theme'
 import { renderAssistantLines, renderUserLines } from './renderer'
 import { openSetupModal, type SetupContext, type SetupHost } from './setup-modal'
+import { resetTermaid } from './termaid'
 
 // Minimal shapes of the OMP extension API this entry uses (the bundle keeps OMP's packages external).
 interface OmpUi {
@@ -156,6 +157,14 @@ export default function pimantisOmpExtension(pi: OmpExtensionAPI) {
 
   // Messages drawn so far, by timestamp, to redraw after a resize or a style change.
   const drawn = new Set<number>()
+  // The width each reply's flowcharts were laid out for: they keep it until `/pimantis refresh`.
+  const layouts = new Map<number, Map<string, number>>()
+  const layoutsOf = (timestamp: number | undefined) => {
+    if (timestamp === undefined) return undefined
+    const kept = layouts.get(timestamp) ?? new Map<string, number>()
+    layouts.set(timestamp, kept)
+    return kept
+  }
   const rerenderAll = () => {
     const rerender = latestCtx?.ui.rerenderMessage
     if (!rerender) return
@@ -197,11 +206,15 @@ export default function pimantisOmpExtension(pi: OmpExtensionAPI) {
     if (typeof timestamp !== 'number') return
     drawn.delete(timestamp)
     drawn.add(timestamp)
-    if (drawn.size > MAX_TRACKED_REPLIES) drawn.delete(drawn.values().next().value!)
+    if (drawn.size > MAX_TRACKED_REPLIES) {
+      const oldest = drawn.values().next().value!
+      drawn.delete(oldest)
+      layouts.delete(oldest)
+    }
   }
 
   if (typeof pi.registerAssistantRowsRenderer === 'function') {
-    pi.registerAssistantRowsRenderer(({ message, text }) => {
+    pi.registerAssistantRowsRenderer(({ message, text, streaming }) => {
       rendererCalled = true
       if (!config.enabled || !text.trim()) return undefined
       trackReply(message.timestamp)
@@ -212,18 +225,18 @@ export default function pimantisOmpExtension(pi: OmpExtensionAPI) {
           // Read the live style on each paint, including after a palette change or disable.
           if (!config.enabled) return undefined
           followAppearance()
-          return renderAssistantLines(text, currentStyle, width - REPLY_MARGIN).map(row => ` ${row} `)
+          return renderAssistantLines(text, currentStyle, width - REPLY_MARGIN, { streaming, layouts: layoutsOf(message.timestamp) }).map(row => ` ${row} `)
         },
       }
     })
   } else {
-    pi.registerAssistantTextRenderer(({ message, text }) => {
+    pi.registerAssistantTextRenderer(({ message, text, streaming }) => {
       rendererCalled = true
       if (!config.enabled || !text.trim()) return undefined
       try {
         followAppearance()
         const columns = Math.max(24, (process.stdout.columns || 80) - REPLY_MARGIN)
-        const out = encodeRows(renderAssistantLines(text, currentStyle, columns))
+        const out = encodeRows(renderAssistantLines(text, currentStyle, columns, { streaming, layouts: layoutsOf(message.timestamp) }))
         trackReply(message.timestamp)
         return out
       } catch {
@@ -315,6 +328,7 @@ export default function pimantisOmpExtension(pi: OmpExtensionAPI) {
   pi.on('session_shutdown', () => {
     latestCtx = undefined
     drawn.clear()
+    layouts.clear()
     clearTimeout(appearanceTimer)
     appearanceTimer = undefined
     stopWatching()
@@ -331,7 +345,7 @@ export default function pimantisOmpExtension(pi: OmpExtensionAPI) {
   })
 
   pi.registerCommand('pimantis', {
-    description: 'Pimantis reply styling: setup, demo, theme, set, status, on, off, reset',
+    description: 'Pimantis reply styling: setup, demo, theme, set, status, refresh, on, off, reset',
     getArgumentCompletions: pimantisCompletions,
     async handler(args, ctx) {
       latestCtx = ctx
@@ -351,6 +365,13 @@ export default function pimantisOmpExtension(pi: OmpExtensionAPI) {
         saveConfig(config)
         rebuildStyle()
         notify('Pimantis settings reset to defaults (theme: terminal)')
+        return
+      }
+      if (sub === 'refresh') {
+        layouts.clear()
+        resetTermaid()
+        rerenderAll()
+        notify('Pimantis redrew replies for this width')
         return
       }
       if (sub === 'demo') {

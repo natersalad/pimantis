@@ -1,7 +1,7 @@
 // Shared by the Pi and OMP entries: `/pimantis set` choices, demo reply and argument completions.
 import { ALL_THEMES } from './config'
 
-export const PIMANTIS_SUBCOMMANDS = ['setup', 'demo', 'theme', 'set', 'status', 'on', 'off', 'reset'] as const
+export const PIMANTIS_SUBCOMMANDS = ['setup', 'demo', 'theme', 'set', 'status', 'refresh', 'on', 'off', 'reset'] as const
 
 export function pimantisCompletions(prefix: string): Array<{ value: string; label: string }> | null {
   const parts = prefix.trimStart().split(/\s+/)

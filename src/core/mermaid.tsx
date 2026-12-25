@@ -8,7 +8,7 @@ import { drawFigure, isFigureLang } from './figure'
 import { ratexColor } from './latex'
 import type { Block } from './markdown'
 import { decodeEntities } from './markdown'
-import type { Drawn } from './render'
+import type { Drawing, Drawn } from './render'
 import { cells, graphemes, width } from './layout'
 import { artFace, heldLtr, mirrored, remember } from './render'
 import { asIs, hasRtl, holdEngine, holdRow, holdVisual, led } from './rtl'
@@ -21,6 +21,14 @@ import { quadrantText } from './quadrant'
 import { SVG_CELL_ASPECT, artSvg } from './svg'
 import { ARROW_HUE, BAD_HUE, GOOD_HUE, LINE_HUE, oneLine } from './textart'
 import { renderMermaidAscii, setChartSize } from './vendor/mermaid-text.js'
+import { flowchartArt, hasTermaid } from '../termaid'
+
+export type DiagramOptions = {
+  /** The reply is still arriving, so an open block will grow. */
+  streaming?: boolean
+  /** Width each flowchart was laid out for. Kept by the host so a resize does not lay it out again. */
+  layouts?: Map<string, number>
+}
 
 const MAX_LINES = 80
 const MAX_CHARS = 8000
@@ -276,10 +284,10 @@ const paint = (art: string, t: Theme, series?: number[][]): Painted => {
     for (let c = 0; c < (grid[r]?.length ?? 0); c++) {
       if (!/[┌╭(]/.test(cell(r, c))) continue
       let c2 = c + 1
-      while (/[─┬┴┼▲▼]/.test(cell(r, c2))) c2++
+      while (/[─┬┴┼▲▼◇◯]/.test(cell(r, c2))) c2++
       if (!/[┐╮)]/.test(cell(r, c2)) || c2 === c + 1) continue
       let r2 = r + 1
-      while (/[│├┤┼►◄]/.test(cell(r2, c))) r2++
+      while (/[│├┤┼►◄(]/.test(cell(r2, c))) r2++
       if (!/[└╰(]/.test(cell(r2, c)) || !/[┘╯)]/.test(cell(r2, c2))) continue
       rects.push({ r, c, r2, c2 })
     }
@@ -351,8 +359,8 @@ const painting = (theme: Theme, art: string, slices?: number[][], series?: numbe
   return done
 }
 
-export const boxArt = ({ Box, Text }: ElementTable, style: Style, art: string, key: string, marks: [string[], Mark][] = [], slices?: number[][], series?: number[][], backs?: number[][]): RenderElement => {
-  const { grid, colors, backs: fills } = painting(style.theme, art, slices, series, backs)
+export const boxArt = ({ Box, Text }: ElementTable, style: Style, art: string, key: string, marks: [string[], Mark][] = [], slices?: number[][], series?: number[][], backs?: number[][], ready?: Painted): RenderElement => {
+  const { grid, colors, backs: fills } = ready ?? painting(style.theme, art, slices, series, backs)
   const visual = style.reorder && style.shape === 'visual' && hasRtl(art)
   return (
     <Box key={key} flexDirection="column" paddingLeft={mirrored(style) ? 0 : 2}>
@@ -467,12 +475,45 @@ const capNote = (source: string) => {
   return lines > MAX_LINES ? `diagram too long to render (${lines} lines, max ${MAX_LINES})` : source.length > MAX_CHARS ? `diagram too long to render (${source.length} characters, max ${MAX_CHARS})` : 'diagram failed to render'
 }
 
-const drawnArt = (el: ElementTable, style: Style, blocks: Block[], columns: number): Drawn => {
+const flowchart = (el: ElementTable, style: Style, block: Extract<Block, { kind: 'code' }>, columns: number, key: string, options: DiagramOptions): Drawing | null => {
+  const source = block.lines.join('\n').replace(INLINE_TAG, '').replaceAll('&amp;', '&')
+  if (style.mermaidAscii || !/^(flowchart|graph)$/i.test(kindOf(source)) || !hasTermaid()) return null
+  if (source.length > MAX_CHARS || source.split('\n').length > MAX_LINES) return null
+  const { Box, Text } = el
+  if (block.isOpen && options.streaming !== false) {
+    return options.streaming ? { element: <Box key={key} paddingLeft={2}><Text color={style.theme.diagram}>◇ drawing flowchart…</Text></Box> } : null
+  }
+  const fit = columns - 2
+  const laidOut = options.layouts?.get(source) ?? fit
+  const art = flowchartArt(source, laidOut)
+  if (art === null) return null
+  options.layouts?.set(source, laidOut)
+  const full = painting(style.theme, art)
+  const marks = inlineMarks(block.lines.join('\n'))
+  const hues = () => chartHues(full)
+  if (artWidth(art) <= fit) return { element: boxArt(el, style, art, key, marks), art, hues }
+  // Laid out for a wider pane than this one: cut the rows, never half of a wide character.
+  const grid = full.grid.map(row => (row.length > fit ? [...row.slice(0, fit - 2), row[fit - 1] === '' ? ' ' : row[fit - 2]!, '…'] : row))
+  const element = (
+    <Box key={key} flexDirection="column">
+      {boxArt(el, style, art, key, marks, undefined, undefined, undefined, { grid, colors: full.colors })}
+      <Box paddingLeft={2}><Text color={style.theme.rule}>cut off · /pimantis refresh</Text></Box>
+    </Box>
+  )
+  return { element, art, hues }
+}
+
+const drawnArt = (el: ElementTable, style: Style, blocks: Block[], columns: number, options: DiagramOptions): Drawn => {
   const drawn: Drawn = new Map()
   const pieColors = pieColorsOf(style)
   if (style.mermaid) {
     for (const [i, block] of blocks.entries()) {
       if (block.kind !== 'code' || !/^(mermaid|chart)$/i.test(block.lang)) continue
+      const flow = flowchart(el, style, block, columns, `b${i}`, options)
+      if (flow) {
+        drawn.set(i, flow)
+        continue
+      }
       const source = block.lines.join('\n')
       let narrowest = Infinity
       for (const max of [Infinity, 24, 12]) {
@@ -511,5 +552,5 @@ const pictured = (el: ElementTable, style: Style, drawn: Drawn): Drawn => {
   return drawn
 }
 
-export const drawDiagrams = (el: ElementTable, style: Style, blocks: Block[], columns: number): Drawn =>
-  style.svgArt ? pictured(el, style, drawnArt(el, style, blocks, Math.max(columns, SVG_COLUMNS))) : drawnArt(el, style, blocks, columns)
+export const drawDiagrams = (el: ElementTable, style: Style, blocks: Block[], columns: number, options: DiagramOptions = {}): Drawn =>
+  style.svgArt ? pictured(el, style, drawnArt(el, style, blocks, Math.max(columns, SVG_COLUMNS), options)) : drawnArt(el, style, blocks, columns, options)

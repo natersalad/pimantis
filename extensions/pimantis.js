@@ -1,7 +1,7 @@
 // src/extension.ts
 import { existsSync as existsSync3, unwatchFile, watchFile } from "node:fs";
-import { homedir as homedir3 } from "node:os";
-import { join as join4 } from "node:path";
+import { homedir as homedir4 } from "node:os";
+import { join as join5 } from "node:path";
 import { getCellDimensions as getCellDimensions2, Markdown, matchesKey, visibleWidth as visibleWidth2, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 // src/config.ts
@@ -2020,7 +2020,7 @@ function renderNode(node, maxWidth, inheritedBg) {
 }
 
 // src/commands.ts
-var PIMANTIS_SUBCOMMANDS = ["setup", "demo", "theme", "set", "status", "on", "off", "reset"];
+var PIMANTIS_SUBCOMMANDS = ["setup", "demo", "theme", "set", "status", "refresh", "on", "off", "reset"];
 function pimantisCompletions(prefix) {
   const parts = prefix.trimStart().split(/\s+/);
   if (parts.length <= 1) {
@@ -7558,6 +7558,7 @@ var fillOf = (style) => {
   const look = replyLook(style);
   return look === "framed" || look === "off" ? undefined : replyFill(style.theme, style.background);
 };
+var replyRoom = (style) => ({ off: 0, solid: 0, bubble: 2, bleed: 2, framed: 2 })[replyLook(style)];
 var solidEdge = (width, top) => width < 2 ? (top ? "▄" : "▀").repeat(width) : top ? `▗${"▄".repeat(width - 2)}▖` : `▝${"▀".repeat(width - 2)}▘`;
 var claudeColor = (theme) => theme.replyBorder ?? (theme.accent === undefined ? undefined : "claude");
 var replyFrame = (el, style, body, columns) => {
@@ -12168,6 +12169,87 @@ function renderMermaidASCII(text, options = {}) {
 }
 var renderMermaidAscii = renderMermaidASCII;
 
+// src/termaid.ts
+import { spawnSync } from "node:child_process";
+import { accessSync, constants } from "node:fs";
+import { homedir as homedir3 } from "node:os";
+import { delimiter, join as join4 } from "node:path";
+var TIMEOUT_MS = 3000;
+var MAX_CACHED = 400;
+var HEADER = /^(\s*(?:flowchart|graph)[ \t]+)(TD|TB|LR)\b/m;
+var command;
+var arts = new Map;
+var isExecutable = (path) => {
+  try {
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+var findCommand = () => {
+  const configured = process.env.PIMANTIS_TERMAID;
+  if (configured !== undefined)
+    return configured && isExecutable(configured) ? configured : null;
+  const dirs = [...(process.env.PATH ?? "").split(delimiter), join4(homedir3(), ".local", "bin")];
+  return dirs.filter(Boolean).map((dir) => join4(dir, "termaid")).find(isExecutable) ?? null;
+};
+var hasTermaid = () => (command ??= findCommand()) !== null;
+var VERTICAL = /^[ │┃┆]*$/;
+var RUNS_DOWN = /[│┃┆┬┳├┤┼╭╮┌┐]/;
+var squashRows = (art) => {
+  const kept = [];
+  for (const line of art.split(`
+`)) {
+    const row = cells(line.trimEnd());
+    const above = kept[kept.length - 1];
+    const text = row.join("");
+    if (above && text && VERTICAL.test(text) && row.every((ch, i) => ch === " " || RUNS_DOWN.test(above[i] ?? "")))
+      continue;
+    kept.push(row);
+  }
+  return kept.map((row) => row.join("")).join(`
+`);
+};
+var run = (source, columns) => {
+  if (!hasTermaid())
+    return null;
+  const result = spawnSync(command, ["--width", String(columns)], {
+    input: source,
+    encoding: "utf8",
+    timeout: TIMEOUT_MS,
+    env: { ...process.env, PYTHONUTF8: "1" }
+  });
+  if (result.error) {
+    command = null;
+    return null;
+  }
+  const art = result.stdout.replace(/^(?:[ \t]*\n)+/, "").trimEnd();
+  return result.status === 0 && art ? squashRows(art) : null;
+};
+var flowchartArt = (source, columns) => {
+  const key = `${columns}:${source}`;
+  const known = arts.get(key);
+  if (known !== undefined)
+    return known;
+  const turned = (direction) => source.replace(HEADER, `$1${direction}`);
+  const sources = HEADER.test(source) ? [turned("LR"), turned("TD")] : [source];
+  let best = null;
+  for (const candidate of sources) {
+    const art = run(candidate, columns);
+    if (art === null || widestLine(art) > columns)
+      continue;
+    if (best === null || art.split(`
+`).length < best.split(`
+`).length)
+      best = art;
+  }
+  if (arts.size >= MAX_CACHED)
+    arts.delete(arts.keys().next().value);
+  arts.set(key, best);
+  return best;
+};
+
 // src/core/mermaid.tsx
 var MAX_LINES = 80;
 var MAX_CHARS = 8000;
@@ -12406,12 +12488,12 @@ var paint2 = (art, t, series) => {
       if (!/[┌╭(]/.test(cell(r, c)))
         continue;
       let c2 = c + 1;
-      while (/[─┬┴┼▲▼]/.test(cell(r, c2)))
+      while (/[─┬┴┼▲▼◇◯]/.test(cell(r, c2)))
         c2++;
       if (!/[┐╮)]/.test(cell(r, c2)) || c2 === c + 1)
         continue;
       let r2 = r + 1;
-      while (/[│├┤┼►◄]/.test(cell(r2, c)))
+      while (/[│├┤┼►◄(]/.test(cell(r2, c)))
         r2++;
       if (!/[└╰(]/.test(cell(r2, c)) || !/[┘╯)]/.test(cell(r2, c2)))
         continue;
@@ -12490,8 +12572,8 @@ var painting = (theme, art, slices, series, backs) => {
   cache.set(slices, done);
   return done;
 };
-var boxArt = ({ Box, Text }, style, art, key, marks = [], slices, series, backs) => {
-  const { grid, colors, backs: fills } = painting(style.theme, art, slices, series, backs);
+var boxArt = ({ Box, Text }, style, art, key, marks = [], slices, series, backs, ready) => {
+  const { grid, colors, backs: fills } = ready ?? painting(style.theme, art, slices, series, backs);
   const visual = style.reorder && style.shape === "visual" && hasRtl(art);
   return /* @__PURE__ */ h(Box, {
     key,
@@ -12608,13 +12690,58 @@ var capNote = (source) => {
 `).length;
   return lines > MAX_LINES ? `diagram too long to render (${lines} lines, max ${MAX_LINES})` : source.length > MAX_CHARS ? `diagram too long to render (${source.length} characters, max ${MAX_CHARS})` : "diagram failed to render";
 };
-var drawnArt = (el, style, blocks, columns) => {
+var flowchart = (el, style, block, columns, key, options) => {
+  const source = block.lines.join(`
+`).replace(INLINE_TAG, "").replaceAll("&amp;", "&");
+  if (style.mermaidAscii || !/^(flowchart|graph)$/i.test(kindOf(source)) || !hasTermaid())
+    return null;
+  if (source.length > MAX_CHARS || source.split(`
+`).length > MAX_LINES)
+    return null;
+  const { Box, Text } = el;
+  if (block.isOpen && options.streaming !== false) {
+    return options.streaming ? { element: /* @__PURE__ */ h(Box, {
+      key,
+      paddingLeft: 2
+    }, /* @__PURE__ */ h(Text, {
+      color: style.theme.diagram
+    }, "◇ drawing flowchart…")) } : null;
+  }
+  const fit = columns - 2;
+  const laidOut = options.layouts?.get(source) ?? fit;
+  const art = flowchartArt(source, laidOut);
+  if (art === null)
+    return null;
+  options.layouts?.set(source, laidOut);
+  const full = painting(style.theme, art);
+  const marks = inlineMarks(block.lines.join(`
+`));
+  const hues = () => chartHues(full);
+  if (artWidth(art) <= fit)
+    return { element: boxArt(el, style, art, key, marks), art, hues };
+  const grid = full.grid.map((row) => row.length > fit ? [...row.slice(0, fit - 2), row[fit - 1] === "" ? " " : row[fit - 2], "…"] : row);
+  const element = /* @__PURE__ */ h(Box, {
+    key,
+    flexDirection: "column"
+  }, boxArt(el, style, art, key, marks, undefined, undefined, undefined, { grid, colors: full.colors }), /* @__PURE__ */ h(Box, {
+    paddingLeft: 2
+  }, /* @__PURE__ */ h(Text, {
+    color: style.theme.rule
+  }, "cut off · /pimantis refresh")));
+  return { element, art, hues };
+};
+var drawnArt = (el, style, blocks, columns, options) => {
   const drawn = new Map;
   const pieColors = pieColorsOf(style);
   if (style.mermaid) {
     for (const [i, block] of blocks.entries()) {
       if (block.kind !== "code" || !/^(mermaid|chart)$/i.test(block.lang))
         continue;
+      const flow = flowchart(el, style, block, columns, `b${i}`, options);
+      if (flow) {
+        drawn.set(i, flow);
+        continue;
+      }
       const source = block.lines.join(`
 `);
       let narrowest = Infinity;
@@ -12663,7 +12790,7 @@ var pictured = (el, style, drawn) => {
   }
   return drawn;
 };
-var drawDiagrams = (el, style, blocks, columns) => style.svgArt ? pictured(el, style, drawnArt(el, style, blocks, Math.max(columns, SVG_COLUMNS))) : drawnArt(el, style, blocks, columns);
+var drawDiagrams = (el, style, blocks, columns, options = {}) => style.svgArt ? pictured(el, style, drawnArt(el, style, blocks, Math.max(columns, SVG_COLUMNS), options)) : drawnArt(el, style, blocks, columns, options);
 
 // src/renderer.ts
 globalThis.h = h2;
@@ -12675,7 +12802,7 @@ function renderAssistantLines(markdown, style, columns, options = {}) {
     paths: style.highlightPaths,
     latex: style.latex
   });
-  const diagramDrawn = drawDiagrams(EL, style, blocks, safeCols);
+  const diagramDrawn = drawDiagrams(EL, style, blocks, safeCols - 2 - replyRoom(style), options);
   const drawn = style.latex ? drawMath(EL, style, blocks, diagramDrawn) : diagramDrawn;
   const elements = renderBlocks(EL, style, blocks, safeCols, drawn);
   const tree = renderReply(EL, style, elements, options.isFirst !== false, safeCols, options.corner === true);
@@ -13206,8 +13333,8 @@ function prismantisExtension(pi) {
   };
   let latestCtx;
   const watchedFiles = [
-    process.env.PI_PRISMANTIS_NOCTALIA_CACHE || join4(homedir3(), ".cache", "noctalia", "prismantis-colors.json"),
-    process.env.PI_PRISMANTIS_NOCTALIA_COLORS || join4(homedir3(), ".config", "noctalia", "colors.json")
+    process.env.PI_PRISMANTIS_NOCTALIA_CACHE || join5(homedir4(), ".cache", "noctalia", "prismantis-colors.json"),
+    process.env.PI_PRISMANTIS_NOCTALIA_COLORS || join5(homedir4(), ".config", "noctalia", "colors.json")
   ];
   for (const file of watchedFiles) {
     if (existsSync3(file)) {
@@ -13441,5 +13568,5 @@ export {
   prismantisExtension as default
 };
 
-//# debugId=35B1B27BC58A6D2764756E2164756E21
+//# debugId=AF81ECE6A66B5C5464756E2164756E21
 //# sourceMappingURL=pimantis.js.map

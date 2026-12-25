@@ -1,9 +1,10 @@
 import { EL, h } from './jsx-runtime'
 import { renderNode } from './ansi-layout'
 import { parse } from './core/markdown'
-import { drawDiagrams } from './core/mermaid'
+import { drawDiagrams, type DiagramOptions } from './core/mermaid'
 import {
   drawMath,
+  replyRoom,
   renderBlocks,
   renderDiffCard,
   renderReply,
@@ -20,7 +21,7 @@ export function renderAssistantLines(
   markdown: string,
   style: Style,
   columns: number,
-  options: { isFirst?: boolean; corner?: boolean } = {},
+  options: { isFirst?: boolean; corner?: boolean } & DiagramOptions = {},
 ): string[] {
   const safeCols = Math.max(24, columns)
   const blocks = parse(markdown, {
@@ -28,7 +29,8 @@ export function renderAssistantLines(
     paths: style.highlightPaths,
     latex: style.latex,
   })
-  const diagramDrawn = drawDiagrams(EL, style, blocks, safeCols)
+  // Diagrams cannot wrap: leave out the reply's marker, or its border and padding.
+  const diagramDrawn = drawDiagrams(EL, style, blocks, safeCols - 2 - replyRoom(style), options)
   const drawn = style.latex ? drawMath(EL, style, blocks, diagramDrawn) : diagramDrawn
   const elements = renderBlocks(EL, style, blocks, safeCols, drawn)
   const tree = renderReply(

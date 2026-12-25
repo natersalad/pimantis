@@ -46,6 +46,12 @@ The official installation is left untouched. `omp update` still runs its own upd
 
 Setup is repeatable. Override discovery with `bun run setup:omp --stock /absolute/path/to/official/omp`. To bypass the hook for one run, use `PIMANTIS_OMP_STOCK=1 omp`. To remove the normal-command integration, run `bun run setup:omp --uninstall`; this preserves Pimantis settings, the official installation, and the review checkout. The hook patch was prepared against OMP 19.8.9; review/rebase it when a future update no longer applies. Nothing is submitted upstream by setup.
 
+### Flowcharts
+
+Flowcharts look best with [termaid](https://github.com/fasouto/termaid) installed: `uv tool install termaid`. Pimantis finds it on `PATH` or in `~/.local/bin` (override with `PIMANTIS_TERMAID`; empty turns it off) and draws each flowchart sideways when that fits the pane, or top-down when it does not. Without it, or when neither layout fits, the built-in layout is used.
+
+In OMP a flowchart keeps its layout when the pane is resized. `/pimantis refresh` lays all of them out again for the current width.
+
 ## Usage
 
 Run `/pimantis demo` to preview everything in chat, or `/pimantis setup` to open the side-by-side settings wizard.
@@ -53,7 +59,7 @@ Run `/pimantis demo` to preview everything in chat, or `/pimantis setup` to open
 - `/pimantis setup [step]` opens the live-preview setup overlay (`theme`, `prompts`, `replies`, `tables`, `code`, `diffs`, `headings`, `pies`, etc.).
 - `/pimantis theme <name>` switches between `terminal` and 19 built-in themes (`tokyo-night`, `catppuccin-mocha`, `catppuccin-latte`, `dracula`, `nord`, `gruvbox-dark`, `gruvbox-light`, `rose-pine`, `solarized-dark`, `solarized-light`, and more).
 - `/pimantis set <key> <value>` changes any option directly.
-- `/pimantis on`, `/pimantis off`, `/pimantis reset`, `/pimantis status`.
+- `/pimantis on`, `/pimantis off`, `/pimantis reset`, `/pimantis status`, `/pimantis refresh` (OMP).
 
 Settings save to `~/.pi/agent/pimantis.json`.
 
